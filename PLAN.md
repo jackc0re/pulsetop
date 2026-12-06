@@ -38,6 +38,18 @@ Out of scope for v1: process list, per-app network usage, disk I/O rates (maybe 
 - Platforms: Windows first. Collectors sit behind interfaces with `_windows.go` files so Linux
   (`/proc`, hwmon, NVML `.so`) can be added later.
 
+## LibreHardwareMonitor facts (measured on the target machine, 2026-12-06)
+
+- LHM 0.9.6 (winget, portable), web server on port 8085. `testdata/lhm-data.json` is a real capture.
+- A warm read of `data.json` takes ~4–5 ms (~105 KB); the first read after idle took ~225 ms. Use a ~1 s
+  timeout, reuse the HTTP connection, never block the UI.
+- Pick sensors by **SensorId**, not by display text: CPU `/amdcpu/0/temperature/2` = "Core (Tctl/Tdie)",
+  `/4` = "CCD1 (Tdie)", `/5` = "CCD2 (Tdie)", `/6` = "CCDs Max", `/7` = "CCDs Average". Match the
+  `/amdcpu/N/` (or `/intelcpu/N/`) prefix, not the exact index, where possible.
+- Bonus: LHM also has **GPU Hot Spot** (`/gpu-nvidia/0/temperature/...`), which NVML doesn't expose. Show it
+  in the GPU panel when LHM is available.
+- Values are strings with units (`"64.8 °C"`); parse the number.
+
 ## Layout
 
 ```
@@ -63,7 +75,7 @@ each other's files: `metrics.Snapshot` (CPU, GPU list, Mem, Net per adapter, Dis
 |---|---|---|---|---|
 | 1 | CPU, memory, disk, network collectors with rates; tests with fake counters | T2 pi1 | 0 | internal/collect/{cpu,mem,disk,net}*.go |
 | 2 | NVML GPU collector via `syscall.LoadDLL` (init, device count, utilization, temp, memory, power, clocks; graceful when no NVIDIA GPU) | T3 Codex | 0 | internal/collect/gpu*.go |
-| 3 | LibreHardwareMonitor client: parse the `data.json` sensor tree, find CPU Tctl/Tdie + CCD temps, timeout, fixture tests | T2 pi2 | 0 + a real `data.json` captured on the target machine | internal/sensors/ |
+| 3 | LibreHardwareMonitor client: parse the `data.json` sensor tree, find CPU Tctl/Tdie + CCD temps, timeout, fixture tests | T2 pi2 | 0 (fixture: testdata/lhm-data.json) | internal/sensors/ |
 | 4 | Widgets: braille history graph, gradient meter, titled box, theme colors; golden-output tests | T2 pi3 | 0 | internal/ui/widgets/ |
 | 5 | TUI: panel layout that adapts to the terminal size, refresh loop, keys (quit, refresh rate, toggle panels), help line | T2 pi | 1–4 | internal/ui/, cmd/pulsetop |
 | 6 | Measure CPU/RAM use of pulsetop, compare numbers against Task Manager / nvidia-smi / LHM, Gemini visual check of screenshots, README | Claude | 5 | — |
