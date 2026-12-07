@@ -22,7 +22,7 @@ start `pulsetop`. No installer and no admin rights needed. To check the download
 with `SHA256SUMS.txt` from the same release:
 
 ```powershell
-Get-FileHash .\pulsetop_0.2.0_windows_amd64.exe -Algorithm SHA256
+Get-FileHash .\pulsetop_0.3.0_windows_amd64.exe -Algorithm SHA256
 ```
 
 To update, download the newer `.exe` and replace the old one (quit pulsetop first). Your settings in

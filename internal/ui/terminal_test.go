@@ -89,9 +89,25 @@ func TestActiveTerminalColor(t *testing.T) {
 		{"\x1b[97;41mtext\x1b[49m", "\x1b[97m"},
 		{"\x1b[30;103mtext\x1b[0m", ""},
 		{"\x1b[90mtext\x1b[39m", ""},
+		{"\x1b[1m\x1b[0;30;102m\x1b[31mtext", "\x1b[31;102m"},
+		{"\x1b[38;2;1;2;3mtext", "\x1b[38;2;1;2;3m"},
+		{"\x1b[30;48;2;9;8;7m 50%", "\x1b[30;48;2;9;8;7m"},
+		{"\x1b[1;38;2;1;2;3mA\x1b[22mB", "\x1b[38;2;1;2;3m"},
+		{"\x1b[38;5;208mA\x1b[44mB", "\x1b[38;5;208;44m"},
+		{"\x1b[38;2;1;2;3mA\x1b[mB", ""},
 	} {
 		if got := activeColor(tc.input); got != tc.want {
 			t.Errorf("activeColor(%q) = %q, want %q", tc.input, got, tc.want)
 		}
+	}
+}
+
+func TestActiveColorDoesNotAllocateForOneColor(t *testing.T) {
+	row := "\x1b[38;2;10;20;30m███\x1b[39m \x1b[38;2;40;50;60m██"
+	if n := testing.AllocsPerRun(100, func() { _ = activeColor(row) }); n != 0 {
+		t.Errorf("activeColor allocated %v times per call", n)
+	}
+	if got := activeColor(row); got != "\x1b[38;2;40;50;60m" {
+		t.Errorf("activeColor = %q", got)
 	}
 }

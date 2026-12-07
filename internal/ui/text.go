@@ -2,7 +2,6 @@ package ui
 
 import (
 	"image/color"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -30,12 +29,14 @@ const resetColor = "\x1b[39m"
 // resetStyle restores both default colors when leaving a heat tile.
 const resetStyle = "\x1b[0m"
 
-// activeColor returns the SGR needed to reopen the color at the end of s.
-// Palette colors track foreground and background separately so bold and
-// channel-specific resets don't hide a color that is still active.
+// activeColor returns the SGR needed to reopen the colors in effect at the end
+// of s, or "" when s ends in the default colors. Cutting a rendered row in half
+// drops the sequence that colored the second half, so it has to be written
+// again after the cut. Foreground, background and bold are tracked separately,
+// parameter by parameter, so combined sequences ("0;30;102") and channel resets
+// ("39", "49", "22") leave exactly the state the terminal would have.
 func activeColor(s string) string {
-	var last, fg, bg string
-	var bold bool
+	var st sgrState
 	for i := 0; i < len(s); i++ {
 		if s[i] != 0x1b || i+1 >= len(s) || s[i+1] != '[' {
 			continue
@@ -49,54 +50,120 @@ func activeColor(s string) string {
 			break
 		}
 		if s[j] == 'm' {
-			params := s[i+2 : j]
-			switch params {
-			case "", "0":
-				last, fg, bg, bold = "", "", "", false
-			case "39":
-				last, fg = "", ""
-			case "49":
-				last, bg = "", ""
-			case "1", "22":
-				bold = params == "1"
-				last = s[i : j+1]
-			default:
-				last = s[i : j+1]
-				front, back, _ := strings.Cut(params, ";")
-				switch {
-				case basicColorParam(front, 30) && (back == "" || basicColorParam(back, 40)):
-					fg = front
-					if back != "" {
-						bg = back
-					}
-				case basicColorParam(params, 40):
-					bg = params
-				default:
-					fg, bg = "", "" // replay the original truecolor SGR
-				}
-			}
+			st.apply(s[i+2:j], s[i:j+1])
 		}
 		i = j
 	}
-	if fg == "" && bg == "" {
-		return last
-	}
-	params := fg
-	if bg != "" {
-		if params != "" {
-			params += ";"
-		}
-		params += bg
-	}
-	if bold {
-		params += ";1"
-	}
-	return "\x1b[" + params + "m"
+	return st.String()
 }
 
-func basicColorParam(param string, base int) bool {
-	n, err := strconv.Atoi(param)
-	return err == nil && (n >= base && n < base+8 || n >= base+60 && n < base+68)
+// sgrState is the color state SGR parameters build up. fg and bg are
+// parameter spans of the input ("34", "38;2;1;2;3"); seq is the last whole
+// sequence when it alone sets the current state, so the common case returns
+// a substring of the input and does not allocate.
+type sgrState struct {
+	fg, bg, seq string
+	bold        bool
+}
+
+func (st *sgrState) apply(params, seq string) {
+	st.seq = ""
+	if params == "" {
+		*st = sgrState{}
+		return
+	}
+	for k := 0; k < len(params); {
+		end := nextParam(params, k)
+		switch n := sgrNumber(params[k:end]); {
+		case n == 0:
+			st.fg, st.bg, st.bold = "", "", false
+		case n == 1:
+			st.bold = true
+		case n == 22:
+			st.bold = false
+		case n == 39:
+			st.fg = ""
+		case n == 49:
+			st.bg = ""
+		case n >= 30 && n <= 37 || n >= 90 && n <= 97:
+			st.fg = params[k:end]
+		case n >= 40 && n <= 47 || n >= 100 && n <= 107:
+			st.bg = params[k:end]
+		case n == 38 || n == 48:
+			// Extended color: 5;index or 2;r;g;b.
+			args := 0
+			if end < len(params) {
+				switch sgrNumber(params[end+1 : nextParam(params, end+1)]) {
+				case 5:
+					args = 2
+				case 2:
+					args = 4
+				}
+			}
+			stop := end
+			for a := 0; a < args && stop < len(params); a++ {
+				stop = nextParam(params, stop+1)
+			}
+			if n == 38 {
+				st.fg = params[k:stop]
+			} else {
+				st.bg = params[k:stop]
+			}
+			end = stop
+		}
+		k = end + 1
+	}
+	// The sequence alone reproduces the state when it sets exactly one color.
+	if !st.bold && (st.fg == params && st.bg == "" || st.bg == params && st.fg == "") {
+		st.seq = seq
+	}
+}
+
+func (st sgrState) String() string {
+	if st.fg == "" && st.bg == "" && !st.bold {
+		return ""
+	}
+	if st.seq != "" {
+		return st.seq
+	}
+	b := make([]byte, 0, 2+len(st.fg)+len(st.bg)+4)
+	b = append(b, "\x1b["...)
+	for _, p := range [...]string{st.fg, st.bg} {
+		if p != "" {
+			if len(b) > 2 {
+				b = append(b, ';')
+			}
+			b = append(b, p...)
+		}
+	}
+	if st.bold {
+		if len(b) > 2 {
+			b = append(b, ';')
+		}
+		b = append(b, '1')
+	}
+	return string(append(b, 'm'))
+}
+
+// nextParam returns the index of the ';' ending the parameter at k, or len(p).
+func nextParam(p string, k int) int {
+	for k < len(p) && p[k] != ';' {
+		k++
+	}
+	return k
+}
+
+// sgrNumber parses an SGR parameter; an empty one means 0. Values that are
+// too long to be an SGR code return -1.
+func sgrNumber(p string) int {
+	if len(p) > 3 {
+		return -1
+	}
+	n := 0
+	for i := 0; i < len(p); i++ {
+		n = n*10 + int(p[i]-'0')
+	}
+	return n
 }
 
 // width is the number of terminal cells s occupies.
