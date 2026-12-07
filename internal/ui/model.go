@@ -57,9 +57,18 @@ type Model struct {
 
 	snap metrics.Snapshot
 	hist history
+	// lay is the layout the frame draws with, so the rendered rects and the
+	// history ring capacity always come from the same arrangement.
+	lay Layout
 
 	interval time.Duration
 	tickID   int
+
+	// frameCache is the last rendered frame; View is called after every Update
+	// but the frame only changes when the data, the size or the model state do.
+	frameCache  string
+	frameValid  bool
+	frameBuilds int // rebuilds, for tests
 }
 
 // New returns a dashboard model fed by src.
@@ -75,6 +84,7 @@ func New(src Source) *Model {
 		m.interval = time.Second
 	}
 	m.hist.init(minHistory)
+	m.relayout()
 	return m
 }
 
@@ -127,29 +137,72 @@ func (m *Model) Refresh() {
 		m.snap = s
 		return
 	}
+	before := m.visiblePanels()
 	m.snap = s
 	m.push(s)
+	if after := m.visiblePanels(); after != before {
+		// A GPU came or went, so the gpu panel (and with it the layout and the
+		// ring capacity) changed.
+		m.relayout()
+	}
+	m.invalidate()
 }
 
+// nanSample marks a series with no fresh value. widgets.Graph draws NaN as an
+// empty column, so a stale reading is never replayed as if it were new.
+var nanSample = math.NaN()
+
+// push appends one sample per series. Snapshot.Time advances whenever *any*
+// collector reports, so a collector that failed would otherwise have yesterday's
+// values replayed forever: its series gets an empty sample instead.
 func (m *Model) push(s metrics.Snapshot) {
-	m.hist.cpu.Push(s.CPU.TotalPct)
-	if s.Mem.Total > 0 {
+	failed := func(collector string) bool {
+		_, bad := s.Errors[collector]
+		return bad
+	}
+	switch {
+	case failed("cpu"):
+		m.hist.cpu.Push(nanSample)
+	default:
+		m.hist.cpu.Push(s.CPU.TotalPct)
+	}
+	switch {
+	case failed("mem"):
+		m.hist.mem.Push(nanSample)
+	case s.Mem.Total > 0:
 		m.hist.mem.Push(s.Mem.UsedPct)
 	}
+	netFailed := failed("net")
 	for _, g := range s.GPUs {
-		m.hist.gpuRing(g.Index).Push(g.UtilPct)
+		v := g.UtilPct
+		if failed("gpu") {
+			v = nanSample
+		}
+		m.hist.gpuRing(keyOf(g)).Push(v)
 	}
 	for _, n := range s.Net {
-		m.hist.downRing(n.Name).Push(n.RxBps)
-		m.hist.upRing(n.Name).Push(n.TxBps)
+		rx, tx := n.RxBps, n.TxBps
+		if netFailed {
+			rx, tx = nanSample, nanSample
+		}
+		m.hist.downRing(n.Name).Push(rx)
+		m.hist.upRing(n.Name).Push(tx)
 	}
+	m.hist.prune(s.GPUs, s.Net)
 }
 
-// relayout resizes the history rings to the widest graph of the current layout:
-// two samples per cell.
+// relayout recomputes the layout for the current size and visible panels, sizes
+// the history rings after the graphs that layout really draws, and drops the
+// cached frame.
 func (m *Model) relayout() {
-	m.hist.resize(historyCap(layout(m.width, m.height, m.visible)))
+	w, h := m.size()
+	m.lay = layout(w, h, m.visiblePanels())
+	m.hist.resize(historyCap(m.lay))
+	m.invalidate()
 }
+
+// invalidate drops the cached frame; the next View renders it again.
+func (m *Model) invalidate() { m.frameValid = false }
 
 // size is the viewport, with a sane default until the first WindowSizeMsg.
 func (m *Model) size() (int, int) {
@@ -187,6 +240,7 @@ func (m *Model) press(msg tea.KeyPressMsg) (cmd, restart tea.Cmd) {
 		return nil, m.stepRefresh(1)
 	case "h", "?":
 		m.help = !m.help
+		m.invalidate()
 	case "left", "up":
 		m.cycleIface(-1)
 	case "right", "down", "n":
@@ -210,7 +264,8 @@ func (m *Model) stepRefresh(dir int) tea.Cmd {
 	}
 	m.interval = refreshSteps[next]
 	m.src.SetInterval(m.interval)
-	m.tickID++ // the pending tick is stale now
+	m.invalidate() // the footer shows the interval
+	m.tickID++     // the pending tick is stale now
 	return m.tick()
 }
 
@@ -229,14 +284,31 @@ func nearestStep(d time.Duration) int {
 	return best
 }
 
-// frame renders the dashboard: exactly width cells per row, at most height rows,
-// never wrapping.
+// frame returns the rendered dashboard, rebuilding it only when the model
+// changed: View runs after every Update, including ones that changed nothing.
 func (m *Model) frame() string {
+	if m.frameValid {
+		return m.frameCache
+	}
+	m.frameBuilds++
+	m.frameCache = m.buildFrame()
+	m.frameValid = true
+	return m.frameCache
+}
+
+// buildFrame renders the dashboard: exactly width cells per row, at most height
+// rows, never wrapping.
+func (m *Model) buildFrame() string {
 	w, h := m.size()
 	if w <= 0 || h <= 0 {
 		return ""
 	}
-	l := layout(w, h, m.visiblePanels())
+	l := m.lay
+	if l.Width != w || l.Height != h {
+		// The size changed without SetSize (only possible from tests that poke
+		// the fields): lay out again rather than drawing the wrong grid.
+		l = layout(w, h, m.visiblePanels())
+	}
 	if l.TooSmall {
 		return m.tooSmall(w, h)
 	}
@@ -294,6 +366,8 @@ func (m *Model) footer(w int) string {
 }
 
 // errorsLine lists the collectors that failed, "cpu: <error> · disk: ...".
+// Error text is one line: control characters (a multi-line HTTP error, a tab)
+// become spaces before the footer truncates it.
 func (m *Model) errorsLine() string {
 	if len(m.snap.Errors) == 0 {
 		return ""
@@ -301,7 +375,7 @@ func (m *Model) errorsLine() string {
 	names := slices.Sorted(maps.Keys(m.snap.Errors))
 	parts := make([]string, 0, len(names))
 	for _, name := range names {
-		parts = append(parts, name+": "+m.snap.Errors[name])
+		parts = append(parts, name+": "+sanitizeText(m.snap.Errors[name]))
 	}
 	return "! " + strings.Join(parts, " · ")
 }

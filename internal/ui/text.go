@@ -66,6 +66,30 @@ func blankLines(w, n int) []string {
 	return out
 }
 
+// sanitizeText makes text safe for a single line: every control character
+// (newlines, tabs, carriage returns, an embedded ESC) becomes a space, so an
+// error message with a line break cannot break the frame. Existing multibyte
+// UTF-8 is left alone; clean strings are returned without allocating.
+func sanitizeText(s string) string {
+	clean := true
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c == 0x7f {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	out := []byte(s)
+	for i, c := range out {
+		if c < 0x20 || c == 0x7f {
+			out[i] = ' '
+		}
+	}
+	return string(out)
+}
+
 // padRight pads s with spaces to w cells (plain text only, no escapes).
 func padRight(s string, w int) string {
 	if n := w - width(s); n > 0 {

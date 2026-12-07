@@ -139,6 +139,8 @@ func (m *Model) gpuContent(w, h int) (info string, lines []string) {
 		return "", nil
 	}
 	info = gpus[0].Name
+	// Every card gets the same row budget and renders to exactly that budget, so
+	// the first card cannot push the second one out of the panel.
 	weights := make([]float64, len(gpus))
 	for i := range weights {
 		weights[i] = 1
@@ -150,23 +152,62 @@ func (m *Model) gpuContent(w, h int) (info string, lines []string) {
 	return info, lines
 }
 
-func (m *Model) gpuSection(g metrics.GPU, w, h int, multi bool) []string {
-	var lines []string
-	if multi {
+// gpuSection renders one card into at most budget rows, in screen order: name
+// (multi-GPU only), utilization meter, VRAM meter, stats line, graph. The
+// utilization meter always stays; as the budget shrinks the stats line goes
+// first, then the VRAM meter, then the name, and the graph takes whatever is
+// left over.
+func (m *Model) gpuSection(g metrics.GPU, w, budget int, multi bool) []string {
+	if budget <= 0 {
+		return nil
+	}
+	showName, showVram, showStats := multi, true, true
+	rows := func() int {
+		n := 1 // the utilization meter
+		if showName {
+			n++
+		}
+		if showVram {
+			n++
+		}
+		if showStats {
+			n++
+		}
+		return n
+	}
+	for rows() > budget {
+		switch {
+		case showStats:
+			showStats = false
+		case showVram:
+			showVram = false
+		case showName:
+			showName = false
+		default:
+			return nil // unreachable: budget >= 1 and the meter alone is one row
+		}
+	}
+
+	lines := make([]string, 0, 4)
+	if showName {
 		lines = append(lines, colored(m.th.Title, g.Name))
 	}
 	lines = append(lines, barLine("util", " ", g.UtilPct, "", m.th.GPU, w, m.th))
-	memPct := 0.0
-	if g.MemTotal > 0 {
-		memPct = float64(g.MemUsed) / float64(g.MemTotal) * 100
+	if showVram {
+		memPct := 0.0
+		if g.MemTotal > 0 {
+			memPct = float64(g.MemUsed) / float64(g.MemTotal) * 100
+		}
+		vram := widgets.HumanBytes(g.MemUsed) + "/" + widgets.HumanBytes(g.MemTotal)
+		lines = append(lines, barLine("vram", " ", memPct, vram, m.th.GPU, w, m.th))
 	}
-	vram := widgets.HumanBytes(g.MemUsed) + "/" + widgets.HumanBytes(g.MemTotal)
-	lines = append(lines, barLine("vram", " ", memPct, vram, m.th.GPU, w, m.th))
-	if stats := m.gpuStats(g); stats != "" {
-		lines = append(lines, stats)
+	if showStats {
+		if stats := m.gpuStats(g); stats != "" {
+			lines = append(lines, stats)
+		}
 	}
-	if rest := h - len(lines); rest >= 2 {
-		lines = append(lines, graphLines(ringValues(m.hist.gpuRing(g.Index)), w, rest, 100, m.th.GPU)...)
+	if rest := budget - len(lines); rest > 0 {
+		lines = append(lines, graphLines(ringValues(m.hist.gpuRing(keyOf(g))), w, rest, 100, m.th.GPU)...)
 	}
 	return lines
 }
@@ -178,7 +219,7 @@ func (m *Model) gpuStats(g metrics.GPU) string {
 		c := widgets.Gradient(m.th.Temp, tempFraction(g.TempC))
 		parts = append(parts, colored(c, fmt.Sprintf("%.0f°", g.TempC)))
 	}
-	if hot, ok := m.hotSpot(g.Index); ok {
+	if hot, ok := m.hotSpot(); ok {
 		parts = append(parts, fmt.Sprintf("hot %.0f°", hot))
 	}
 	if g.HasPower {
@@ -200,18 +241,18 @@ func (m *Model) gpuStats(g metrics.GPU) string {
 	return strings.Join(parts, "  ")
 }
 
-// hotSpot returns LibreHardwareMonitor's hot-spot reading for a GPU, which NVML
-// does not expose.
-func (m *Model) hotSpot(index int) (float64, bool) {
+// hotSpot returns LibreHardwareMonitor's GPU hot-spot reading, which NVML does
+// not expose. It is only trusted on a machine with exactly one card and exactly
+// one hot-spot reading: NVML and LHM number GPUs independently, so with more
+// than one the reading could belong to another card.
+func (m *Model) hotSpot() (float64, bool) {
 	if !m.snap.Temps.Available {
 		return 0, false
 	}
-	for _, r := range m.snap.Temps.GPU {
-		if r.Index == index {
-			return r.Celsius, true
-		}
+	if len(m.snap.GPUs) != 1 || len(m.snap.Temps.GPU) != 1 {
+		return 0, false
 	}
-	return 0, false
+	return m.snap.Temps.GPU[0].Celsius, true
 }
 
 // memContent is the RAM meter, the pagefile meter (only when there is one), the
@@ -293,39 +334,68 @@ func (m *Model) disksContent(w, h int) (info string, lines []string) {
 	if total > 0 {
 		info = widgets.Percent(float64(used) / float64(total) * 100)
 	}
-	// One line per volume: "C: NTFS  ■■■■■■■■  63%  412G / 931G". Labels and
-	// sizes are padded to a common width so every meter starts in the same
-	// column, and the file system name is dropped for all rows at once when the
-	// panel is too narrow for it: the meter is not negotiable, and mixing rows
-	// with and without "NTFS" would misalign the bars.
+	// One line per volume: "C: NTFS  ■■■■■■■■  73%  675G used  256G free / 931G".
+	// Labels and sizes are padded to a common width so every meter starts in the
+	// same column. On a narrow panel the details give way in a fixed order, for
+	// all rows at once: the free space goes first, then the file system name.
+	// The meter is not negotiable.
+	mounts := make([]string, len(disks))
 	labels := make([]string, len(disks))
-	suffixes := make([]string, len(disks))
-	labelW, suffixW := 0, 0
+	full := make([]string, len(disks))
+	mid := make([]string, len(disks))
 	for i, d := range disks {
+		mounts[i] = d.Mount
 		labels[i] = d.Mount
 		if d.FSType != "" {
 			labels[i] += " " + d.FSType
 		}
-		suffixes[i] = widgets.HumanBytes(d.Used) + " / " + widgets.HumanBytes(d.Total)
-		labelW = max(labelW, width(labels[i]))
-		suffixW = max(suffixW, width(suffixes[i]))
+		used := widgets.HumanBytes(d.Used)
+		full[i] = used + " used  " + widgets.HumanBytes(d.Free) + " free / " + widgets.HumanBytes(d.Total)
+		mid[i] = used + " / " + widgets.HumanBytes(d.Total)
 	}
-	if barRoom(strings.Repeat("x", labelW), "  ", strings.Repeat("x", suffixW), w) < minBar {
-		labelW = 0
-		for i, d := range disks {
-			labels[i] = d.Mount
-			labelW = max(labelW, width(labels[i]))
+	// Most detailed first; the last variant is used even when it does not fit,
+	// in which case barLine drops the meter instead of the numbers.
+	pick := diskVariant{mounts, mid}
+	for _, v := range []diskVariant{{labels, full}, {labels, mid}, {mounts, mid}} {
+		if v.fits(w) {
+			pick = v
+			break
 		}
 	}
-	for i, d := range disks {
+	labelW, suffixW := pick.widths()
+	for i := range disks {
 		if len(lines) >= h {
 			break
 		}
-		label := padRight(labels[i], labelW)
-		suffix := padLeft(suffixes[i], suffixW)
-		lines = append(lines, barLine(label, "  ", d.UsedPct, suffix, m.th.Disk, w, m.th))
+		label := padRight(pick.labels[i], labelW)
+		suffix := padLeft(pick.suffixes[i], suffixW)
+		lines = append(lines, barLine(label, "  ", disks[i].UsedPct, suffix, m.th.Disk, w, m.th))
 	}
 	return info, lines
+}
+
+// diskVariant is one way to write the disk rows: which labels (with or without
+// the file system name) and which sizes (with or without the free space).
+type diskVariant struct {
+	labels   []string
+	suffixes []string
+}
+
+// widths is the widest label and suffix, so the meters of all rows align.
+func (v diskVariant) widths() (labelW, suffixW int) {
+	for i := range v.labels {
+		labelW = max(labelW, width(v.labels[i]))
+		suffixW = max(suffixW, width(v.suffixes[i]))
+	}
+	return labelW, suffixW
+}
+
+// fits reports whether this variant leaves a usable meter in a panel w cells
+// wide.
+func (v diskVariant) fits(w int) bool {
+	labelW, suffixW := v.widths()
+	filler := strings.Repeat("x", suffixW)
+	return barRoom(strings.Repeat("x", labelW), "  ", filler, w) >= minBar
 }
 
 // graphedIface is the adapter whose graphs are drawn: the one the user cycled
@@ -357,6 +427,7 @@ func (m *Model) cycleIface(dir int) {
 	}
 	next := ((m.graphedIface()+dir)%n + n) % n
 	m.adapter = m.snap.Net[next].Name
+	m.invalidate() // the net panel draws a different adapter now
 }
 
 // barLine lays out "label<sep>bar<sep>37%<sep>suffix", shrinking the bar to the
@@ -433,7 +504,7 @@ func graphLines(values []float64, w, h int, maxValue float64, grad []color.Color
 	if w <= 0 || h <= 0 {
 		return nil
 	}
-	return strings.Split(widgets.Graph(values, w, h, maxValue, grad), "\n")
+	return strings.Split(widgets.Graph(graphWindow(values, w), w, h, maxValue, grad), "\n")
 }
 
 // graphLinesInverted renders a graph growing downwards, for the upload series
@@ -442,5 +513,15 @@ func graphLinesInverted(values []float64, w, h int, maxValue float64, grad []col
 	if w <= 0 || h <= 0 {
 		return nil
 	}
-	return strings.Split(widgets.GraphInverted(values, w, h, maxValue, grad), "\n")
+	return strings.Split(widgets.GraphInverted(graphWindow(values, w), w, h, maxValue, grad), "\n")
+}
+
+// graphWindow is the tail of values a graph of width w draws: braille cells hold
+// two samples each. Auto-scaling must look at these samples only, or a spike
+// that already scrolled out of the graph would flatten every visible column.
+func graphWindow(values []float64, w int) []float64 {
+	if n := 2 * w; n > 0 && len(values) > n {
+		return values[len(values)-n:]
+	}
+	return values
 }

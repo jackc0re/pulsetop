@@ -5,19 +5,32 @@ import "testing"
 // sinkFrame keeps the rendered frames alive, so the compiler cannot drop them.
 var sinkFrame string
 
-// BenchmarkFrame measures a full 120x40 frame: the cost the refresh loop pays
-// once per interval.
-func BenchmarkFrame(b *testing.B) {
+// BenchmarkFrameRebuild measures rendering a 120x40 frame from scratch: the
+// cost the refresh loop pays on a tick that changed data.
+func BenchmarkFrameRebuild(b *testing.B) {
 	m := newTestModel(testSnapshot(), 120, 40)
 	b.ReportAllocs()
 	for b.Loop() {
+		m.invalidate()
 		sinkFrame = m.View().Content
 	}
 }
 
-// BenchmarkFrameLarge is the same at 200x60, where the graphs are widest.
-func BenchmarkFrameLarge(b *testing.B) {
+// BenchmarkFrameLargeRebuild is the same at 200x60, where the graphs are widest.
+func BenchmarkFrameLargeRebuild(b *testing.B) {
 	m := newTestModel(testSnapshot(), 200, 60)
+	b.ReportAllocs()
+	for b.Loop() {
+		m.invalidate()
+		sinkFrame = m.View().Content
+	}
+}
+
+// BenchmarkFrameCached is what View costs when nothing changed: the cached
+// frame, no rendering at all.
+func BenchmarkFrameCached(b *testing.B) {
+	m := newTestModel(testSnapshot(), 120, 40)
+	sinkFrame = m.View().Content
 	b.ReportAllocs()
 	for b.Loop() {
 		sinkFrame = m.View().Content

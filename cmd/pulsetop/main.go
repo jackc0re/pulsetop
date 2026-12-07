@@ -20,8 +20,12 @@ import (
 // version is what -version prints.
 const version = "0.1.0"
 
-// minRefresh is the fastest refresh the collectors and the UI support.
-const minRefresh = 250 * time.Millisecond
+// The refresh interval is clamped to the range the +/- keys walk through, so a
+// hand-typed -refresh can never ask for more than the collectors can deliver.
+const (
+	minRefresh = 250 * time.Millisecond
+	maxRefresh = 5 * time.Second
+)
 
 // -dump renders at the size the dashboard is designed for.
 const (
@@ -37,7 +41,7 @@ func main() {
 }
 
 func run() error {
-	refresh := flag.Duration("refresh", time.Second, "refresh interval (minimum 250ms)")
+	refresh := flag.Duration("refresh", time.Second, "refresh interval, clamped to 250ms-5s")
 	lhmURL := flag.String("lhm-url", sensors.DefaultLHMURL, "LibreHardwareMonitor data.json URL")
 	noLHM := flag.Bool("no-lhm", false, "do not read temperatures from LibreHardwareMonitor")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -48,9 +52,7 @@ func run() error {
 		fmt.Println("pulsetop " + version)
 		return nil
 	}
-	if *refresh < minRefresh {
-		*refresh = minRefresh
-	}
+	*refresh = clampRefresh(*refresh)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -74,10 +76,29 @@ func run() error {
 	}
 
 	program := tea.NewProgram(model, tea.WithContext(ctx))
-	if _, err := program.Run(); err != nil && !errors.Is(err, tea.ErrProgramKilled) {
+	_, err := program.Run()
+	return programError(err)
+}
+
+// clampRefresh keeps the interval inside the range the interface and the
+// collectors can follow.
+func clampRefresh(d time.Duration) time.Duration {
+	return min(max(d, minRefresh), maxRefresh)
+}
+
+// programError turns Bubble Tea's exit status into ours: a clean quit, a ctrl+c
+// interrupt and the cancellation of our own context are success. Everything
+// else — a killed program (which wraps its cause, e.g. a recovered panic) or any
+// other error — is reported and makes the process exit 1.
+func programError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, tea.ErrInterrupted), errors.Is(err, context.Canceled):
+		return nil
+	default:
 		return err
 	}
-	return nil
 }
 
 // dumpFrames prints n rendered frames a second apart with the real collectors,

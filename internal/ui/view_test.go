@@ -234,3 +234,107 @@ func TestViewFooterShowsErrors(t *testing.T) {
 		t.Errorf("footer misses the refresh interval: %q", last)
 	}
 }
+
+// TestFrameCacheRebuildsOnlyOnChange guards the frame cache: Bubble Tea calls
+// View after every Update, but most Updates do not change what is on screen.
+func TestFrameCacheRebuildsOnlyOnChange(t *testing.T) {
+	m := newTestModel(testSnapshot(), 120, 40)
+	_ = m.View()
+	builds := m.frameBuilds
+
+	// Rendering an unchanged model is free.
+	_ = m.View()
+	_ = m.View()
+	if m.frameBuilds != builds {
+		t.Fatalf("View rebuilt an unchanged frame %d times", m.frameBuilds-builds)
+	}
+	// A key that changes nothing on screen is free too.
+	pressKey(m, "q")
+	_ = m.View()
+	if m.frameBuilds != builds {
+		t.Errorf("a key with no visible effect rebuilt the frame")
+	}
+	// A tick that brings new data rebuilds exactly once.
+	src := m.src.(*fakeSource)
+	src.snap.Time = src.snap.Time.Add(time.Second)
+	m.Refresh()
+	_ = m.View()
+	_ = m.View()
+	if got := m.frameBuilds - builds; got != 1 {
+		t.Errorf("a data change rebuilt the frame %d times, want 1", got)
+	}
+
+	// A resize rebuilds.
+	builds = m.frameBuilds
+	m.SetSize(100, 30)
+	_ = m.View()
+	if m.frameBuilds != builds+1 {
+		t.Errorf("a resize did not rebuild the frame")
+	}
+	// So does every state-changing key: help, a panel toggle, the adapter, and
+	// the refresh interval (it shows in the footer).
+	for _, key := range []string{"h", "2", "right", "+"} {
+		builds = m.frameBuilds
+		pressKey(m, key)
+		_ = m.View()
+		if m.frameBuilds != builds+1 {
+			t.Errorf("%q did not rebuild the frame", key)
+		}
+	}
+	// Two Views after the same change still build once.
+	builds = m.frameBuilds
+	m.SetSize(90, 25)
+	_ = m.View()
+	_ = m.View()
+	if got := m.frameBuilds - builds; got != 1 {
+		t.Errorf("a single change rebuilt the frame %d times", got)
+	}
+}
+
+// TestFooterSanitizesCollectorErrors: an error with line breaks or control
+// characters must not break the one-line footer (or push the frame taller).
+func TestFooterSanitizesCollectorErrors(t *testing.T) {
+	snap := testSnapshot()
+	snap.Errors = map[string]string{
+		"lhm": "Get \"http://localhost:8085/data.json\": dial tcp\n\tconnection refused\r\n",
+		"net": "boom\x00\x1b[31mred",
+	}
+	m := newTestModel(snap, 120, 40)
+	frame := m.View().Content
+	lines := strings.Split(frame, "\n")
+	if len(lines) != 40 {
+		t.Fatalf("%d lines, want 40", len(lines))
+	}
+	last := ansi.Strip(lines[39])
+	if !strings.Contains(last, "lhm: Get") {
+		t.Errorf("footer lost the error text: %q", last)
+	}
+	if !strings.Contains(last, "connection refused") {
+		t.Errorf("the second line of the error is not on the same row: %q", last)
+	}
+	for _, bad := range []string{"\n", "\r", "\t", "\x00", "\x1b", "\x7f"} {
+		if strings.Contains(last, bad) {
+			t.Errorf("footer still holds %q: %q", bad, last)
+		}
+	}
+	if got := ansi.StringWidth(lines[39]); got != 120 {
+		t.Errorf("footer is %d cells wide, want 120", got)
+	}
+
+	// A very long error is truncated into the footer row, never wrapped into
+	// the panels: the text stays on the last row and the frame keeps its height.
+	long := testSnapshot()
+	long.Errors = map[string]string{"disk": strings.Repeat("very long error ", 40)}
+	lines = strings.Split(newTestModel(long, 120, 40).View().Content, "\n")
+	if len(lines) != 40 {
+		t.Fatalf("%d lines with a long error, want 40", len(lines))
+	}
+	if !strings.Contains(ansi.Strip(lines[39]), "disk: very long error") {
+		t.Errorf("footer lost the long error: %q", ansi.Strip(lines[39]))
+	}
+	for i, line := range lines[:39] {
+		if strings.Contains(ansi.Strip(line), "very long error") {
+			t.Errorf("the long error wrapped into row %d", i)
+		}
+	}
+}
