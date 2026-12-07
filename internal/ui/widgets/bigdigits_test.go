@@ -20,10 +20,13 @@ func TestBigDigitsGlyphs(t *testing.T) {
 			t.Errorf("BigDigits(%s) = %q, want %q", s, got, want)
 		}
 	}
-	// Every digit is 5 pixels wide, so numbers do not shift as they change.
+	// Every digit has the same width, so numbers do not shift as they change.
 	for d := '0'; d <= '9'; d++ {
-		if w := BigDigitsCompactWidth(string(d)); w != 5 {
-			t.Errorf("digit %c is %d pixels wide, want 5", d, w)
+		if w := BigDigitsWidth(string(d)); w != 10 {
+			t.Errorf("digit %c is %d cells wide, want 10", d, w)
+		}
+		if w := BigDigitsCompactWidth(string(d)); w != 6 {
+			t.Errorf("bold digit %c is %d cells wide, want 6", d, w)
 		}
 	}
 }
@@ -31,22 +34,22 @@ func TestBigDigitsGlyphs(t *testing.T) {
 func TestBigDigitsWidths(t *testing.T) {
 	accent := DefaultTheme().Accent
 	for _, tc := range []struct {
-		input string
-		px    int
+		input       string
+		px, compact int
 	}{
-		{"1", 5},
-		{"10", 11},
-		{" 37.5%", 30},
-		{"7°", 9},
+		{"1", 5, 6},
+		{"10", 11, 13},
+		{" 37.5%", 30, 36},
+		{"7°", 9, 11},
 	} {
 		if got := BigDigitsWidth(tc.input); got != 2*tc.px {
 			t.Errorf("BigDigitsWidth(%q) = %d, want %d", tc.input, got, 2*tc.px)
 		}
-		if got := BigDigitsCompactWidth(tc.input); got != tc.px {
-			t.Errorf("BigDigitsCompactWidth(%q) = %d, want %d", tc.input, got, tc.px)
+		if got := BigDigitsCompactWidth(tc.input); got != tc.compact {
+			t.Errorf("BigDigitsCompactWidth(%q) = %d, want %d", tc.input, got, tc.compact)
 		}
 		checkWidth(t, tc.input, BigDigits(tc.input, accent), 2*tc.px, BigDigitsRows)
-		checkWidth(t, tc.input, BigDigitsCompact(tc.input, accent), tc.px, BigDigitsCompactRows)
+		checkWidth(t, tc.input, BigDigitsCompact(tc.input, accent), tc.compact, BigDigitsCompactRows)
 	}
 	if BigDigitsWidth("") != 0 || BigDigits("", accent) != "" || BigDigitsCompact("", accent) != "" {
 		t.Error("empty input should yield no cells")
@@ -59,7 +62,7 @@ func TestBigDigitsWidths(t *testing.T) {
 	if strings.Count(got, fgOf(accent)) != BigDigitsRows || strings.Count(got, resetFG) != BigDigitsRows {
 		t.Errorf("BigDigits did not set and reset the foreground once per row: %q", got)
 	}
-	if got, want := BigDigitsCompact("2", nil), "▄▀▀▀▄\n   ▄▀\n ▄▀  \n▀▀▀▀▀"; got != want {
+	if got, want := BigDigitsCompact("2", nil), "▄████▄\n▀▀ ▄██\n ▄██▀ \n██████"; got != want {
 		t.Errorf("BigDigitsCompact(2) = %q, want %q", got, want)
 	}
 }
