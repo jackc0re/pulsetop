@@ -76,7 +76,7 @@ func (h *Hub) loop(ctx context.Context, c Collector, reset <-chan struct{}) {
 	if cl, ok := c.(Closer); ok {
 		defer cl.Close()
 	}
-	t := time.NewTicker(h.Interval())
+	t := time.NewTicker(h.period(c))
 	defer t.Stop()
 	for {
 		h.sample(ctx, c)
@@ -84,14 +84,24 @@ func (h *Hub) loop(ctx context.Context, c Collector, reset <-chan struct{}) {
 		case <-ctx.Done():
 			return
 		case <-reset:
-			t.Reset(h.Interval())
+			t.Reset(h.period(c))
 		case <-t.C:
 		}
 	}
 }
 
+// period is how often c is sampled: the refresh interval, or the collector's
+// own minimum when it is Paced and slower.
+func (h *Hub) period(c Collector) time.Duration {
+	d := h.Interval()
+	if p, ok := c.(Paced); ok {
+		d = max(d, p.MinInterval())
+	}
+	return d
+}
+
 func (h *Hub) sample(ctx context.Context, c Collector) {
-	timeout := min(h.Interval(), MaxCollectTimeout)
+	timeout := min(h.period(c), MaxCollectTimeout)
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	var part metrics.Snapshot
 	err := c.Collect(cctx, &part)

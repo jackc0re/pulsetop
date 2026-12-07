@@ -49,6 +49,9 @@ func NewDisk() *Disk {
 // Name identifies the collector in Snapshot.Errors.
 func (d *Disk) Name() string { return "disk" }
 
+// MinInterval: free space changes slowly, and every volume is queried.
+func (d *Disk) MinInterval() time.Duration { return 5 * time.Second }
+
 // Fields lists the Snapshot fields this collector owns.
 func (d *Disk) Fields() metrics.Field { return metrics.FieldDisks }
 

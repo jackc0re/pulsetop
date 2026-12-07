@@ -2,6 +2,7 @@ package collect
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc0re/pulsetop/internal/metrics"
 	"github.com/jackc0re/pulsetop/internal/sensors"
@@ -14,8 +15,12 @@ type Temps struct {
 	Src sensors.TempSource
 }
 
-func (t *Temps) Name() string          { return "temps" }
-func (t *Temps) Fields() metrics.Field { return metrics.FieldTemps }
+func (t *Temps) Name() string { return "temps" }
+
+// MinInterval: LibreHardwareMonitor refreshes its sensors once a second, so
+// reading (and decoding ~100 KB of JSON) more often only repeats values.
+func (t *Temps) MinInterval() time.Duration { return time.Second }
+func (t *Temps) Fields() metrics.Field      { return metrics.FieldTemps }
 
 func (t *Temps) Collect(ctx context.Context, s *metrics.Snapshot) error {
 	temps, err := t.Src.Read(ctx)

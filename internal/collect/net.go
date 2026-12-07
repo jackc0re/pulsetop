@@ -30,7 +30,7 @@ type netCounters struct{ rx, tx uint64 }
 // NewNet returns a network collector.
 func NewNet() *Net {
 	return &Net{
-		ioCounters: net.IOCountersWithContext,
+		ioCounters: systemIOCounters(),
 		now:        time.Now,
 		prev:       map[string]netCounters{},
 		totals:     map[string]netCounters{},

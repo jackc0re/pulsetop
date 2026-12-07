@@ -69,8 +69,11 @@ func newProcessCollector(sampler processSampler) *processCollector {
 	return &processCollector{sampler: sampler, ctx: ctx, cancel: cancel}
 }
 
-func (*processCollector) Name() string          { return "procs" }
-func (*processCollector) Fields() metrics.Field { return metrics.FieldProcs }
+func (*processCollector) Name() string { return "procs" }
+
+// MinInterval matches the background sampler, which never runs more often.
+func (*processCollector) MinInterval() time.Duration { return processSampleInterval }
+func (*processCollector) Fields() metrics.Field      { return metrics.FieldProcs }
 
 func (c *processCollector) Collect(ctx context.Context, s *metrics.Snapshot) error {
 	if err := ctx.Err(); err != nil {

@@ -4,6 +4,7 @@ package collect
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc0re/pulsetop/internal/metrics"
 )
@@ -21,6 +22,14 @@ type Collector interface {
 	// itself, so a collector may keep state (previous counters) without locks.
 	// It must honour ctx's deadline.
 	Collect(ctx context.Context, s *metrics.Snapshot) error
+}
+
+// Paced is implemented by collectors whose source changes slower than the
+// refresh rate (free disk space, a sensor service that updates once a second).
+// The hub samples them at most every MinInterval, so a fast refresh does not
+// pay for re-reading values that cannot have changed.
+type Paced interface {
+	MinInterval() time.Duration
 }
 
 // Closer is implemented by collectors that hold resources (e.g. a loaded DLL).
