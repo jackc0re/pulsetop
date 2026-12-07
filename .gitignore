@@ -1,3 +1,5 @@
 /pulsetop
 /pulsetop.exe
 /dist/
+/.worktrees/
+.gocache/
