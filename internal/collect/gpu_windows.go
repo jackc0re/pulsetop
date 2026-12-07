@@ -3,7 +3,6 @@ package collect
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"syscall"
 	"unsafe"
@@ -20,7 +19,7 @@ type windowsNVML struct {
 }
 
 func openNVML() (nvmlAPI, error) {
-	dll, err := loadNVML()
+	dll, err := loadNVML(windows.LoadLibraryEx, windows.KnownFolderPath)
 	if err != nil {
 		return nil, err
 	}
@@ -58,20 +57,27 @@ func openNVML() (nvmlAPI, error) {
 	return n, nil
 }
 
-func loadNVML() (*windows.DLL, error) {
+func loadNVML(
+	loadLibrary func(string, windows.Handle, uintptr) (windows.Handle, error),
+	knownFolder func(*windows.KNOWNFOLDERID, uint32) (string, error),
+) (*windows.DLL, error) {
 	const name = "nvml.dll"
-	handle, sysErr := windows.LoadLibraryEx(name, 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+	handle, sysErr := loadLibrary(name, 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
 	if sysErr == nil {
 		return &windows.DLL{Name: name, Handle: handle}, nil
 	}
-	programFiles := os.Getenv("ProgramW6432")
+	sysErr = fmt.Errorf("load System32 %s: %w", name, sysErr)
+	programFiles, err := knownFolder(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		return nil, errors.Join(sysErr, fmt.Errorf("locate Program Files: %w", err))
+	}
 	if !filepath.IsAbs(programFiles) {
-		return nil, fmt.Errorf("load System32 %s: %w", name, sysErr)
+		return nil, errors.Join(sysErr, fmt.Errorf("Program Files path is not absolute: %q", programFiles))
 	}
 	path := filepath.Join(programFiles, "NVIDIA Corporation", "NVSMI", name)
-	handle, err := windows.LoadLibraryEx(path, 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+	handle, err = loadLibrary(path, 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("load System32 %s: %w", name, sysErr), fmt.Errorf("load %s: %w", path, err))
+		return nil, errors.Join(sysErr, fmt.Errorf("load %s: %w", path, err))
 	}
 	return &windows.DLL{Name: path, Handle: handle}, nil
 }

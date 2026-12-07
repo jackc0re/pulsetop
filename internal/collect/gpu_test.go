@@ -13,6 +13,8 @@ import (
 
 type fakeNVML struct {
 	count                              uint32
+	handleErrs                         map[uint32]error
+	nameErrs                           map[nvmlDevice]error
 	handleBase, lastUtilHandle         nvmlDevice
 	util                               nvmlUtilization
 	utilErr, optionalErr               error
@@ -20,7 +22,7 @@ type fakeNVML struct {
 	shutdownCalls                      int
 	shutdownErr                        error
 	memoryV2Err                        error
-	memoryV1Calls                      int
+	memoryV1Calls, memoryV2Calls       int
 	memoryV2IncludesReserved           bool
 }
 
@@ -36,12 +38,12 @@ func (f *fakeNVML) deviceCount() (uint32, error) {
 
 func (f *fakeNVML) deviceHandle(index uint32) (nvmlDevice, error) {
 	f.handleCalls++
-	return f.handleBase + nvmlDevice(index) + 1, nil
+	return f.handleBase + nvmlDevice(index) + 1, f.handleErrs[index]
 }
 
-func (f *fakeNVML) deviceName(nvmlDevice) (string, error) {
+func (f *fakeNVML) deviceName(handle nvmlDevice) (string, error) {
 	f.nameCalls++
-	return "NVIDIA test device", nil
+	return "NVIDIA test device", f.nameErrs[handle]
 }
 
 func (f *fakeNVML) utilization(handle nvmlDevice) (nvmlUtilization, error) {
@@ -52,6 +54,7 @@ func (f *fakeNVML) utilization(handle nvmlDevice) (nvmlUtilization, error) {
 const fakeReservedBytes = 128 << 20
 
 func (f *fakeNVML) memoryInfoV2(nvmlDevice) (nvmlMemoryV2, error) {
+	f.memoryV2Calls++
 	used := uint64(2 << 30)
 	if f.memoryV2IncludesReserved {
 		used += fakeReservedBytes
@@ -117,6 +120,66 @@ func TestGPUZeroDevices(t *testing.T) {
 	}
 	if err := gpu.Close(); err != nil || fake.shutdownCalls != 1 {
 		t.Fatalf("Close gave error %v and %d shutdown calls", err, fake.shutdownCalls)
+	}
+}
+
+func TestGPUEnumerationSkipsInaccessibleDevices(t *testing.T) {
+	fake := &fakeNVML{
+		count:      4,
+		handleErrs: map[uint32]error{0: nvmlNoPermission, 2: nvmlGPUIsLost},
+		nameErrs:   map[nvmlDevice]error{2: nvmlNoPermission},
+	}
+	gpu := &gpuCollector{open: func() (nvmlAPI, error) { return fake, nil }}
+	var s metrics.Snapshot
+	if err := gpu.Collect(t.Context(), &s); err != nil || len(s.GPUs) != 1 || s.GPUs[0].Index != 3 {
+		t.Fatalf("Collect gave GPUs %v, error %v", s.GPUs, err)
+	}
+	if fake.handleCalls != 4 || fake.nameCalls != 2 || fake.lastUtilHandle != 4 || fake.shutdownCalls != 0 {
+		t.Fatalf("handle lookups=%d, name lookups=%d, sampled handle=%d, shutdowns=%d", fake.handleCalls, fake.nameCalls, fake.lastUtilHandle, fake.shutdownCalls)
+	}
+}
+
+func TestGPURefreshesStaleHandles(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		nameErr error
+	}{
+		{name: "fresh handle in the same session"},
+		{name: "driver unavailable during re-enumeration", nameErr: nvmlDriverNotLoaded},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake := &fakeNVML{count: 1, memoryV2Err: errNVMLNotSupported}
+			gpu := &gpuCollector{open: func() (nvmlAPI, error) { return fake, nil }}
+			var s metrics.Snapshot
+			if err := gpu.Collect(t.Context(), &s); err != nil || len(s.GPUs) != 1 {
+				t.Fatalf("initial Collect gave GPUs %v, error %v", s.GPUs, err)
+			}
+			fake.optionalErr = nvmlInvalidArgument
+			if err := gpu.Collect(t.Context(), &s); !errors.Is(err, nvmlInvalidArgument) || len(s.GPUs) != 0 {
+				t.Fatalf("stale-handle Collect gave GPUs %v, error %v", s.GPUs, err)
+			}
+			if fake.handleCalls != 1 || fake.shutdownCalls != 0 || !gpu.retryAt.IsZero() {
+				t.Fatalf("stale-handle sample made %d handle lookups and %d shutdowns, retry at %v", fake.handleCalls, fake.shutdownCalls, gpu.retryAt)
+			}
+
+			fake.optionalErr = nil
+			fake.memoryV2Err = nil
+			fake.handleBase = 100
+			fake.nameErrs = map[nvmlDevice]error{101: test.nameErr}
+			err := gpu.Collect(t.Context(), &s)
+			if test.nameErr != nil {
+				if !errors.Is(err, test.nameErr) || len(s.GPUs) != 0 || fake.shutdownCalls != 1 || gpu.retryAt.IsZero() {
+					t.Fatalf("failed refresh gave GPUs %v, error %v, %d shutdowns and retry at %v", s.GPUs, err, fake.shutdownCalls, gpu.retryAt)
+				}
+				return
+			}
+			if err != nil || len(s.GPUs) != 1 || s.GPUs[0].MemUsed != 2<<30+fakeReservedBytes {
+				t.Fatalf("refreshed Collect gave GPUs %v, error %v", s.GPUs, err)
+			}
+			if fake.countCalls != 2 || fake.nameCalls != 2 || fake.lastUtilHandle != 101 || fake.shutdownCalls != 0 || fake.memoryV2Calls != 1 {
+				t.Fatalf("refresh count queries=%d, name lookups=%d, sampled handle=%d, shutdowns=%d, v2 calls=%d", fake.countCalls, fake.nameCalls, fake.lastUtilHandle, fake.shutdownCalls, fake.memoryV2Calls)
+			}
+		})
 	}
 }
 
@@ -189,6 +252,47 @@ func TestGPUMemoryVersions(t *testing.T) {
 				t.Fatalf("GPUs = %+v, want total 8 GiB and used %d bytes", s.GPUs, test.wantUsed)
 			}
 		})
+	}
+}
+
+func TestGPUMemoryVersionStaysSelectedUntilReinit(t *testing.T) {
+	legacy := &fakeNVML{count: 1, memoryV2Err: errNVMLNotSupported}
+	modern := &fakeNVML{count: 1}
+	var opens int
+	gpu := &gpuCollector{open: func() (nvmlAPI, error) {
+		opens++
+		if opens == 1 {
+			return legacy, nil
+		}
+		return modern, nil
+	}}
+	var s metrics.Snapshot
+	for range 2 {
+		if err := gpu.Collect(t.Context(), &s); err != nil || len(s.GPUs) != 1 || s.GPUs[0].MemUsed != 2<<30+fakeReservedBytes {
+			t.Fatalf("legacy Collect gave GPUs %v, error %v", s.GPUs, err)
+		}
+		legacy.memoryV2Err = nil
+	}
+	if legacy.memoryV2Calls != 1 || legacy.memoryV1Calls != 2 {
+		t.Fatalf("legacy v2 calls=%d, v1 calls=%d", legacy.memoryV2Calls, legacy.memoryV1Calls)
+	}
+
+	legacy.utilErr = nvmlGPUIsLost
+	if err := gpu.Collect(t.Context(), &s); !errors.Is(err, nvmlGPUIsLost) {
+		t.Fatalf("Collect after GPU loss gave error %v", err)
+	}
+	gpu.retryAt = time.Time{}
+	if err := gpu.Collect(t.Context(), &s); err != nil || len(s.GPUs) != 1 || s.GPUs[0].MemUsed != 2<<30 {
+		t.Fatalf("modern Collect gave GPUs %v, error %v", s.GPUs, err)
+	}
+
+	modern.memoryV2Err = errors.New("temporary v2 query failure")
+	if err := gpu.Collect(t.Context(), &s); !errors.Is(err, modern.memoryV2Err) || modern.memoryV1Calls != 0 {
+		t.Fatalf("failed v2 Collect gave error %v after %d v1 calls", err, modern.memoryV1Calls)
+	}
+	modern.memoryV2Err = nil
+	if err := gpu.Collect(t.Context(), &s); err != nil || len(s.GPUs) != 1 || s.GPUs[0].MemUsed != 2<<30 || opens != 2 {
+		t.Fatalf("recovered v2 Collect gave GPUs %v, error %v and %d open attempts", s.GPUs, err, opens)
 	}
 }
 

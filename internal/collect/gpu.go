@@ -17,6 +17,7 @@ type nvmlStatus int32
 
 const (
 	nvmlUninitialized   nvmlStatus = 1
+	nvmlInvalidArgument nvmlStatus = 2
 	nvmlNoPermission    nvmlStatus = 4
 	nvmlDriverNotLoaded nvmlStatus = 9
 	nvmlGPUIsLost       nvmlStatus = 15
@@ -36,6 +37,16 @@ func needsNVMLReinit(err error) bool {
 	default:
 		return false
 	}
+}
+
+// Only these statuses from handle and name lookups indicate that enumeration
+// cannot continue with the other devices in the same NVML session.
+func nvmlUnavailable(err error) bool {
+	return errors.Is(err, nvmlUninitialized) || errors.Is(err, nvmlDriverNotLoaded)
+}
+
+func invalidatesNVMLDevices(err error) bool {
+	return errors.Is(err, nvmlInvalidArgument) || needsNVMLReinit(err)
 }
 
 type nvmlDevice uintptr
@@ -92,12 +103,21 @@ type gpuDevice struct {
 	name   string
 }
 
+type nvmlMemoryVersion uint8
+
+const (
+	nvmlMemoryUnselected nvmlMemoryVersion = iota
+	nvmlMemoryVersion1
+	nvmlMemoryVersion2
+)
+
 type gpuCollector struct {
-	open    func() (nvmlAPI, error)
-	api     nvmlAPI
-	retryAt time.Time
-	devices []gpuDevice
-	closed  bool
+	open          func() (nvmlAPI, error)
+	api           nvmlAPI
+	retryAt       time.Time
+	devices       []gpuDevice
+	memoryVersion nvmlMemoryVersion
+	closed        bool
 }
 
 // NewGPU returns a collector that loads NVML on its first sample.
@@ -157,21 +177,21 @@ func (g *gpuCollector) cacheDevices(ctx context.Context) error {
 			return err
 		}
 		handle, err := g.api.deviceHandle(index)
-		if errors.Is(err, errNVMLNotSupported) {
-			continue
-		}
 		if err != nil {
-			return fmt.Errorf("get GPU %d handle: %w", index, err)
+			if nvmlUnavailable(err) {
+				return fmt.Errorf("get GPU %d handle: %w", index, err)
+			}
+			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		name, err := g.api.deviceName(handle)
 		if err != nil {
-			if !errors.Is(err, errNVMLNotSupported) {
+			if nvmlUnavailable(err) {
 				return fmt.Errorf("get GPU %d name: %w", index, err)
 			}
-			name = ""
+			continue
 		}
 		devices = append(devices, gpuDevice{index: int(index), handle: handle, name: name})
 	}
@@ -222,7 +242,7 @@ func (g *gpuCollector) sampleDevice(ctx context.Context, device gpuDevice) (metr
 	}
 	if temp, err := g.api.temperature(device.handle); err == nil {
 		gpu.TempC, gpu.HasTemp = float64(temp), true
-	} else if needsNVMLReinit(err) {
+	} else if invalidatesNVMLDevices(err) {
 		return gpu, fmt.Errorf("get temperature: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -230,7 +250,7 @@ func (g *gpuCollector) sampleDevice(ctx context.Context, device gpuDevice) (metr
 	}
 	if power, err := g.api.powerUsage(device.handle); err == nil {
 		gpu.PowerW, gpu.HasPower = watts(power), true
-	} else if needsNVMLReinit(err) {
+	} else if invalidatesNVMLDevices(err) {
 		return gpu, fmt.Errorf("get power usage: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -238,7 +258,7 @@ func (g *gpuCollector) sampleDevice(ctx context.Context, device gpuDevice) (metr
 	}
 	if limit, err := g.api.powerLimit(device.handle); err == nil {
 		gpu.PowerLimitW = watts(limit)
-	} else if needsNVMLReinit(err) {
+	} else if invalidatesNVMLDevices(err) {
 		return gpu, fmt.Errorf("get power limit: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -246,34 +266,45 @@ func (g *gpuCollector) sampleDevice(ctx context.Context, device gpuDevice) (metr
 	}
 	if fan, err := g.api.fanSpeed(device.handle); err == nil {
 		gpu.FanPct, gpu.HasFan = float64(fan), true
-	} else if needsNVMLReinit(err) {
+	} else if invalidatesNVMLDevices(err) {
 		return gpu, fmt.Errorf("get fan speed: %w", err)
 	}
 	return gpu, ctx.Err()
 }
 
 func (g *gpuCollector) sampleMemory(ctx context.Context, device nvmlDevice) (total, used uint64, err error) {
-	if mem, err := g.api.memoryInfoV2(device); err == nil {
-		used := mem.used
-		// Older drivers include reserved bytes in used, so used and free alone add up to total.
-		if mem.free <= mem.total && used == mem.total-mem.free {
-			used -= min(used, mem.reserved)
+	if g.memoryVersion != nvmlMemoryVersion1 {
+		mem, err := g.api.memoryInfoV2(device)
+		if err == nil {
+			g.memoryVersion = nvmlMemoryVersion2
+			used := mem.used
+			// Older drivers include reserved bytes in used, so used and free alone add up to total.
+			if mem.free <= mem.total && used == mem.total-mem.free {
+				used -= min(used, mem.reserved)
+			}
+			return mem.total, used, nil
 		}
-		return mem.total, used, nil
-	} else if needsNVMLReinit(err) {
-		return 0, 0, err
-	}
-	if err := ctx.Err(); err != nil {
-		return 0, 0, err
+		if g.memoryVersion == nvmlMemoryVersion2 || invalidatesNVMLDevices(err) {
+			return 0, 0, err
+		}
+		if err := ctx.Err(); err != nil {
+			return 0, 0, err
+		}
 	}
 	// V1 includes the reserved bytes and provides no separate count to subtract.
 	mem, err := g.api.memoryInfoV1(device)
+	if err == nil {
+		g.memoryVersion = nvmlMemoryVersion1
+	}
 	return mem.total, mem.used, err
 }
 
 func watts(milliwatts uint32) float64 { return float64(milliwatts) / 1000 }
 
 func (g *gpuCollector) handleQueryError(err error) error {
+	if errors.Is(err, nvmlInvalidArgument) {
+		g.devices = nil
+	}
 	if !needsNVMLReinit(err) {
 		return err
 	}
@@ -293,6 +324,7 @@ func (g *gpuCollector) Close() error {
 func (g *gpuCollector) releaseNVML() error {
 	api := g.api
 	g.api, g.devices = nil, nil
+	g.memoryVersion = nvmlMemoryUnselected
 	if api == nil {
 		return nil
 	}
