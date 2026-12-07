@@ -14,7 +14,12 @@ import (
 
 const (
 	processSampleInterval = time.Second
-	topProcessCount       = 5
+	// processSampleSlack lets a sample start slightly before a full interval
+	// has passed since the last one finished. The hub calls Collect once per
+	// interval, so without it the gate would just miss every other tick and
+	// the lists would refresh every two seconds.
+	processSampleSlack = processSampleInterval / 4
+	topProcessCount    = 5
 )
 
 type processCPU struct {
@@ -85,7 +90,7 @@ func (c *processCollector) Collect(ctx context.Context, s *metrics.Snapshot) err
 	select {
 	case c.cached = <-c.pending:
 		c.pending = nil
-		c.nextSample = c.cached.procs.Sampled.Add(processSampleInterval)
+		c.nextSample = c.cached.procs.Sampled.Add(processSampleInterval - processSampleSlack)
 	default:
 	}
 	if c.pending == nil && !c.sampler.now().Before(c.nextSample) {

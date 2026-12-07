@@ -83,9 +83,15 @@ shows `temp n/a`.
 
 ## Resource use
 
-Measured on a Ryzen 9 5900X / RTX 3070 / Windows 11 at a 1 s refresh: about **0.13 % CPU**
-(of the whole machine) and about **50 MB** private working set, of which roughly 22 MB is NVIDIA's
-`nvml.dll` and driver libraries. One frame renders in under 1 ms.
+Measured on a Ryzen 9 5900X (24 threads) / RTX 3070 / Windows 11 at the default 250 ms refresh:
+about **3.7 % of one core** (0.15 % of the whole machine) and about **100 MB** private memory. The Go
+heap is about 20 MB; the rest is system libraries (NVIDIA's `nvml.dll`, the PDH performance counters
+used for per-process GPU load, the console). One frame renders in under 1 ms.
+
+Values that change slowly are sampled less often whatever the refresh: free disk space every 5 s,
+LibreHardwareMonitor and the top-process lists every second. A slower refresh saves little (about
+2.9 % of one core at 1 s): most of what remains is fixed, chiefly Bubble Tea polling the Windows
+console for keys every 10 ms.
 
 ## Development
 

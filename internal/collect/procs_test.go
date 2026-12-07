@@ -176,20 +176,22 @@ func TestProcessCollectorCachesAndNeverWaitsForSample(t *testing.T) {
 		if first.Sampled != start.Add(250*time.Millisecond) || len(first.CPU) != 1 || calls != 1 {
 			t.Fatalf("first sample = %+v, source calls = %d", first, calls)
 		}
-		time.Sleep(750 * time.Millisecond)
+		time.Sleep(500 * time.Millisecond)
 		if got := collect(); got.Sampled != first.Sampled || calls != 1 || !slices.Equal(first.CPU, got.CPU) {
 			t.Fatalf("cache miss inside the sample interval: %+v, source calls = %d", got, calls)
 		}
+		// One hub period (1s) after the first sample started, the next one
+		// starts although slightly less than a second passed since it ended.
 		time.Sleep(250 * time.Millisecond)
 		if got := collect(); got.Sampled != first.Sampled {
 			t.Fatalf("refresh dropped cached result: %+v", got)
 		}
 		synctest.Wait()
 		got := collect()
-		if got.Sampled != start.Add(1250*time.Millisecond) || calls != 2 || len(got.CPU) != 1 {
+		if got.Sampled != start.Add(1000*time.Millisecond) || calls != 2 || len(got.CPU) != 1 {
 			t.Fatalf("refreshed sample = %+v, source calls = %d", got, calls)
 		}
-		approx(t, "CPU percent", got.CPU[0].CPUPct, 25, 1e-9)
+		approx(t, "CPU percent", got.CPU[0].CPUPct, 100.0/3, 1e-9) // 1s of CPU over 0.75s on 4 cores
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		if err := c.Collect(ctx, &metrics.Snapshot{}); !errors.Is(err, context.Canceled) {

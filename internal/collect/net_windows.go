@@ -3,6 +3,7 @@ package collect
 import (
 	"context"
 	stdnet "net"
+	"runtime"
 	"sync"
 	"time"
 
@@ -16,10 +17,17 @@ import (
 // time, a removed one at once (its counter read fails and the list is redone).
 const adapterListTTL = 30 * time.Second
 
+var getIfEntry2Ex = windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetIfEntry2Ex")
+
 // systemIOCounters reads per-adapter byte counters with GetIfEntry2 on a
 // cached adapter list. It matches gopsutil's IOCounters on Windows (same
 // adapters, same names, same counters) without listing adapters every call.
 func systemIOCounters() func(context.Context, bool) ([]net.IOCountersStat, error) {
+	// GetIfEntry2Ex needs Windows 10 1703; x/sys's MibIfRow2 also lacks the
+	// 32-bit padding. Use gopsutil's slower but portable path in those cases.
+	if runtime.GOARCH == "386" || getIfEntry2Ex.Find() != nil {
+		return net.IOCountersWithContext
+	}
 	c := &ifCounters{
 		list:  stdnet.Interfaces,
 		entry: func(row *windows.MibIfRow2) error { return windows.GetIfEntry2Ex(windows.MibIfEntryNormal, row) },
@@ -55,9 +63,10 @@ func (c *ifCounters) read(ctx context.Context, _ bool) ([]net.IOCountersStat, er
 			return nil, err
 		}
 		row := windows.MibIfRow2{InterfaceIndex: uint32(ifi.Index)}
-		if err := c.entry(&row); err != nil {
-			// The adapter is gone (or was renumbered): skip it now and list
-			// adapters again on the next call.
+		if err := c.entry(&row); err != nil || windows.UTF16ToString(row.Alias[:]) != ifi.Name {
+			// The adapter is gone, renamed, or its index now belongs to
+			// another adapter: skip it now and list adapters again on the
+			// next call, so no counters are attributed to the wrong name.
 			stale = true
 			continue
 		}

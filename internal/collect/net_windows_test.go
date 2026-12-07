@@ -15,7 +15,7 @@ import (
 func TestIfCountersCachesAdapterList(t *testing.T) {
 	now := time.Unix(0, 0)
 	lists := 0
-	gone := map[int]bool{}
+	gone, renamed := map[int]bool{}, map[int]bool{}
 	c := &ifCounters{
 		list: func() ([]stdnet.Interface, error) {
 			lists++
@@ -26,6 +26,12 @@ func TestIfCountersCachesAdapterList(t *testing.T) {
 				return errors.New("gone")
 			}
 			row.InOctets, row.OutOctets = uint64(row.InterfaceIndex)*100, uint64(row.InterfaceIndex)*10
+			name := map[uint32]string{1: "Ethernet", 2: "Wi-Fi"}[row.InterfaceIndex]
+			if renamed[int(row.InterfaceIndex)] {
+				name = "Tailscale"
+			}
+			alias, _ := windows.UTF16FromString(name)
+			copy(row.Alias[:], alias)
 			return nil
 		},
 		now: func() time.Time { return now },
@@ -60,6 +66,10 @@ func TestIfCountersCachesAdapterList(t *testing.T) {
 	read()
 	if lists != 3 {
 		t.Fatalf("a vanished adapter must force a new listing; listed %d times, want 3", lists)
+	}
+	renamed[2] = true // index 2 now belongs to another adapter
+	if got := read(); len(got) != 1 || got[0].Name != "Ethernet" {
+		t.Fatalf("read with a reused index = %+v, want the reused row skipped", got)
 	}
 }
 
