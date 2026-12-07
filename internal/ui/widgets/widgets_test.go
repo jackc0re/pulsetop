@@ -3,6 +3,7 @@ package widgets
 import (
 	"image/color"
 	"math"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -507,5 +508,39 @@ func TestBoxDoesNotSplitHugeContent(t *testing.T) {
 	// strings.Split of that content alone allocates ~200k string headers (3 MB).
 	if grew := after.TotalAlloc - before.TotalAlloc; grew > 1<<20 {
 		t.Errorf("Box allocated %d bytes for %d bytes of content", grew, len(huge))
+	}
+}
+
+// Lab interpolation between saturated stops leaves the sRGB gamut; every
+// emitted component must still be a valid 0–255 value.
+func TestGradientStaysInGamut(t *testing.T) {
+	th := DefaultTheme()
+	for _, grad := range [][]color.Color{th.CPU, th.GPU, th.Mem, th.NetDown, th.NetUp, th.Temp, th.Disk} {
+		for i := 0; i <= 200; i++ {
+			c := Gradient(grad, float64(i)/200)
+			r, g, b, _ := c.RGBA()
+			if r > 0xffff || g > 0xffff || b > 0xffff {
+				t.Fatalf("Gradient(%v) out of gamut: %d %d %d", float64(i)/200, r, g, b)
+			}
+		}
+	}
+	out := Meter(200, 100, th.Temp, th)
+	for _, m := range regexp.MustCompile(`\x1b\[38;2;(\d+);(\d+);(\d+)m`).FindAllStringSubmatch(out, -1) {
+		for _, v := range m[1:] {
+			if n, _ := strconv.Atoi(v); n > 255 {
+				t.Fatalf("meter emitted component %d", n)
+			}
+		}
+	}
+}
+
+// Every border row must open with the border color itself, so a box rendered
+// after another one's reset (panels joined side by side) keeps its color.
+func TestBoxBottomBorderColored(t *testing.T) {
+	th := DefaultTheme()
+	lines := strings.Split(Box("cpu", "x", 10, 3, th), "\n")
+	last := lines[len(lines)-1]
+	if !strings.HasPrefix(last, "\x1b[38;2;") {
+		t.Fatalf("bottom border starts without a color: %q", last)
 	}
 }
