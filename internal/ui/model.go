@@ -16,6 +16,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/jackc0re/pulsetop/internal/metrics"
 	"github.com/jackc0re/pulsetop/internal/ui/widgets"
@@ -349,20 +350,54 @@ func (m *Model) buildFrame() string {
 	}
 	rows[h-footerRows] = m.footer(w)
 	if m.help {
-		rows = overlayBand(rows, m.helpBox(w))
+		rows = m.overlayHelp(rows)
 	}
 	return strings.Join(rows, "\n")
 }
 
 // footer is the one-line key hint plus any collector errors, truncated to the
-// terminal width.
+// terminal width. The key tokens are drawn in the text color and what they do in
+// the muted one, so the hints read as keys rather than as prose.
 func (m *Model) footer(w int) string {
-	hint := "q quit  + - refresh " + humanInterval(m.interval) + "  1-5 panels  h help"
-	if errs := m.errorsLine(); errs != "" {
-		hint += "  " + errs
+	type piece struct {
+		text string
+		key  bool
 	}
-	hint = truncate(hint, w)
-	return colored(m.th.Muted, hint) + strings.Repeat(" ", max(0, w-width(hint)))
+	pieces := []piece{
+		{"q", true}, {" quit", false},
+		{"  + -", true}, {" refresh " + humanInterval(m.interval), false},
+		{"  1-5", true}, {" panels", false},
+		{"  h", true}, {" help", false},
+	}
+	if errs := m.errorsLine(); errs != "" {
+		pieces = append(pieces, piece{"  " + errs, false})
+	}
+	var sb strings.Builder
+	sb.Grow(w + 64)
+	used := 0
+	for _, p := range pieces {
+		if used >= w {
+			break
+		}
+		text := p.text
+		cropped := false
+		if used+width(text) > w {
+			text, cropped = truncate(text, w-used), true
+		}
+		c := m.th.Muted
+		if p.key {
+			c = m.th.Text
+		}
+		sb.WriteString(colored(c, text))
+		used += width(text)
+		if cropped {
+			break
+		}
+	}
+	if used < w {
+		sb.WriteString(strings.Repeat(" ", w-used))
+	}
+	return sb.String()
 }
 
 // errorsLine lists the collectors that failed, "cpu: <error> · disk: ...".
@@ -390,11 +425,11 @@ func humanInterval(d time.Duration) string {
 
 // helpLines is the key reference shown by the help overlay.
 var helpLines = []string{
-	"q, ctrl+c    quit",
-	"+, -         refresh faster / slower: 250ms 500ms 1s 2s 5s",
-	"1 2 3 4 5    toggle cpu, gpu, mem, net, disks",
-	"left, right  (or n) cycle the graphed network adapter",
-	"h, ?         close this help",
+	"q, ctrl+c        quit",
+	"+, -             refresh faster / slower: 250ms 500ms 1s 2s 5s",
+	"1 2 3 4 5        toggle cpu, gpu, mem, net, disks",
+	"left, right, n   cycle the graphed network adapter",
+	"h, ?             close this help",
 }
 
 // helpBox is the key reference as a box of lines.
@@ -407,21 +442,44 @@ func (m *Model) helpBox(w int) []string {
 	return strings.Split(box, "\n")
 }
 
-// overlayBand puts the box rows in the middle of the screen, replacing whole
-// rows: splicing columns would have to cut escape sequences in half.
-func overlayBand(rows, band []string) []string {
-	if len(rows) == 0 || len(band) == 0 {
+// overlayHelp draws the key reference centred over the frame. Only the box's own
+// rectangle is replaced: the panels left and right of it stay visible.
+func (m *Model) overlayHelp(rows []string) []string {
+	if len(rows) == 0 {
+		return rows
+	}
+	box := m.helpBox(width(rows[0]))
+	if len(box) == 0 {
+		return rows
+	}
+	x := max(0, (width(rows[0])-width(box[0]))/2)
+	y := max(0, (len(rows)-len(box))/2)
+	return overlayBox(rows, box, x, y)
+}
+
+// overlayBox draws box (rows of equal width) at column x, row y over the frame.
+//
+// Each covered row is rebuilt as: the frame's cells left of the box, the box
+// row, the frame's cells right of the box. Both parts are cut ANSI-aware, and
+// because a cut drops the sequence that colored the right part, the color active
+// at the cut is written again after the box. A reset sits on both sides of the
+// box, so it never inherits the panel's color either.
+func overlayBox(rows, box []string, x, y int) []string {
+	if len(rows) == 0 || len(box) == 0 {
 		return rows
 	}
 	w := width(rows[0])
-	y0 := max(0, (len(rows)-len(band))/2)
-	for i, line := range band {
-		y := y0 + i
-		if y >= len(rows) {
-			break
+	for i, line := range box {
+		row := y + i
+		if row < 0 || row >= len(rows) {
+			continue
 		}
-		left := max(0, (w-width(line))/2)
-		rows[y] = fit(strings.Repeat(" ", left)+line, w)
+		whole := rows[row]
+		bw := width(line)
+		left := truncate(whole, x)
+		right := ansi.TruncateLeft(whole, x+bw, "")
+		reopen := activeColor(truncate(whole, x+bw))
+		rows[row] = fit(left+resetColor+line+resetColor+reopen+right, w)
 	}
 	return rows
 }

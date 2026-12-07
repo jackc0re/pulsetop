@@ -37,9 +37,10 @@ type Theme struct {
 }
 
 // DefaultTheme returns the dark, btop-inspired palette pulsetop ships with.
-// Loads run green → yellow → red, network traffic cyan → blue (down) and
-// magenta → purple (up), and everything else stays in the cool part of the
-// wheel so the graphs read as a single image.
+// Loads run green → yellow → red, temperatures are a heat scale
+// (green → yellow → orange → red, cool to hot), network traffic is cyan → blue
+// (down) and magenta → purple (up), and everything else stays in the cool part
+// of the wheel so the graphs read as a single image.
 func DefaultTheme() Theme {
 	return Theme{
 		Border: lipgloss.Color("#3b4a5a"),
@@ -71,9 +72,10 @@ func DefaultTheme() Theme {
 			lipgloss.Color("#a76bff"),
 		},
 		Temp: []color.Color{
-			lipgloss.Color("#ffd23f"),
-			lipgloss.Color("#ff8a3f"),
-			lipgloss.Color("#ff3f3f"),
+			lipgloss.Color("#2ee36b"),
+			lipgloss.Color("#e8e337"),
+			lipgloss.Color("#ff9a3c"),
+			lipgloss.Color("#e8453c"),
 		},
 		Disk: []color.Color{
 			lipgloss.Color("#3fe6b8"),

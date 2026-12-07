@@ -28,6 +28,39 @@ func colored(c color.Color, s string) string {
 	return string(buf)
 }
 
+// resetColor restores the terminal's default foreground color.
+const resetColor = "\x1b[39m"
+
+// activeColor returns the SGR sequence in effect at the end of s, or "" when s
+// ends in the default color. Cutting a rendered row in half drops the sequence
+// that colored the second half, so it has to be written again after the cut.
+func activeColor(s string) string {
+	last := ""
+	for i := 0; i < len(s); i++ {
+		if s[i] != 0x1b || i+1 >= len(s) || s[i+1] != '[' {
+			continue
+		}
+		// A CSI sequence runs up to its final byte; only SGR ('m') sets colors.
+		j := i + 2
+		for j < len(s) && (s[j] == ';' || s[j] >= '0' && s[j] <= '9') {
+			j++
+		}
+		if j >= len(s) {
+			break
+		}
+		if s[j] == 'm' {
+			switch seq := s[i : j+1]; seq {
+			case resetColor, "\x1b[m", "\x1b[0m":
+				last = ""
+			default:
+				last = seq
+			}
+		}
+		i = j
+	}
+	return last
+}
+
 // width is the number of terminal cells s occupies.
 func width(s string) int { return ansi.StringWidth(s) }
 

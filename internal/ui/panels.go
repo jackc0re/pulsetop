@@ -220,7 +220,8 @@ func (m *Model) gpuStats(g metrics.GPU) string {
 		parts = append(parts, colored(c, fmt.Sprintf("%.0f°", g.TempC)))
 	}
 	if hot, ok := m.hotSpot(); ok {
-		parts = append(parts, fmt.Sprintf("hot %.0f°", hot))
+		c := widgets.Gradient(m.th.Temp, tempFraction(hot))
+		parts = append(parts, colored(c, fmt.Sprintf("hot %.0f°", hot)))
 	}
 	if g.HasPower {
 		if g.PowerLimitW > 0 {
@@ -288,7 +289,7 @@ func (m *Model) netContent(w, h int) (info string, lines []string) {
 	head := "↓ " + widgets.HumanRate(cur.RxBps) + "  ↑ " + widgets.HumanRate(cur.TxBps)
 	// The session totals are a nice extra: add them only when the row fits
 	// whole, so a narrow panel loses them instead of half a number.
-	if session := "  session " + widgets.HumanBytes(cur.RxTotal) + "/" + widgets.HumanBytes(cur.TxTotal); width(head)+width(session) <= w {
+	if session := "  session ↓ " + widgets.HumanBytes(cur.RxTotal) + " ↑ " + widgets.HumanBytes(cur.TxTotal); width(head)+width(session) <= w {
 		head += session
 	}
 	lines = append(lines, head)
@@ -310,15 +311,60 @@ func (m *Model) netContent(w, h int) (info string, lines []string) {
 		lines = append(lines, graphLines(ringValues(m.hist.downRing(cur.Name)), w, downH, 0, m.th.NetDown)...)
 		lines = append(lines, graphLinesInverted(ringValues(m.hist.upRing(cur.Name)), w, graphs-downH, 0, m.th.NetUp)...)
 	}
-	for i, n := range ifaces {
-		if i == idx || others <= 0 {
-			continue
-		}
-		others--
-		lines = append(lines, n.Name+"  ↓ "+widgets.HumanRate(n.RxBps)+"  ↑ "+widgets.HumanRate(n.TxBps))
-	}
+	lines = append(lines, m.otherAdapters(w, ifaces, idx, others)...)
 	return info, lines
 }
+
+// otherAdapters lists the adapters that are not graphed, one line each: names
+// padded (and cut) to a common width and rates right-aligned inside a common
+// rate column, so the ↓ and ↑ columns line up down the panel. An adapter that
+// moved nothing since pulsetop started is drawn in the muted color.
+func (m *Model) otherAdapters(w int, ifaces []metrics.NetIface, skip, limit int) []string {
+	type row struct {
+		name   string
+		rx, tx string
+		idle   bool
+	}
+	rows := make([]row, 0, limit)
+	rateW := 0
+	for i, n := range ifaces {
+		if i == skip || len(rows) >= limit {
+			continue
+		}
+		rx, tx := widgets.HumanRate(n.RxBps), widgets.HumanRate(n.TxBps)
+		rows = append(rows, row{name: n.Name, rx: rx, tx: tx, idle: n.RxBps == 0 && n.TxBps == 0})
+		rateW = max(rateW, width(rx), width(tx))
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	// "  ↓ " + rate + "  ↑ " + rate around the name.
+	fixed := 8 + 2*rateW
+	nameW := min(max(w-fixed, 4), widest(rows, func(r row) int { return width(r.name) }))
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		line := padRight(truncate(r.name, nameW), nameW) +
+			"  ↓ " + padLeft(r.rx, rateW) + "  ↑ " + padLeft(r.tx, rateW)
+		if r.idle {
+			line = colored(m.th.Muted, line)
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+// widest is the largest width measure of rows.
+func widest[T any](rows []T, measure func(T) int) int {
+	widest := 0
+	for _, r := range rows {
+		widest = max(widest, measure(r))
+	}
+	return widest
+}
+
+// disksInfoMin is the narrowest disk panel whose title row can carry the
+// aggregate used/total next to the title and the percentage.
+const disksInfoMin = 25
 
 // disksContent is one line per volume, as many as fit.
 func (m *Model) disksContent(w, h int) (info string, lines []string) {
@@ -333,6 +379,11 @@ func (m *Model) disksContent(w, h int) (info string, lines []string) {
 	}
 	if total > 0 {
 		info = widgets.Percent(float64(used) / float64(total) * 100)
+		// The aggregate sizes ride along in the title row when it is wide
+		// enough for "disks" plus the numbers; otherwise the percentage alone.
+		if w >= disksInfoMin {
+			info += " " + widgets.HumanBytes(used) + "/" + widgets.HumanBytes(total)
+		}
 	}
 	// One line per volume: "C: NTFS  ■■■■■■■■  73%  675G used  256G free / 931G".
 	// Labels and sizes are padded to a common width so every meter starts in the
@@ -459,10 +510,10 @@ func barRoom(label, sep, suffix string, w int) int {
 }
 
 // coreColumns is how many per-core meters fit side by side. Each needs
-// "C01 " + a bar + " " + "37%" plus a gap, so a slot of 15 cells leaves a bar
-// of 6.
+// "C01 " + a bar + " " + "37%" plus a two-cell gap, so a slot of 16 cells leaves
+// a bar of 5.
 func coreColumns(w, cores int) int {
-	const minSlot = 15
+	const minSlot = 16
 	if cores <= 0 || w < 12 {
 		return 0
 	}
@@ -476,7 +527,7 @@ func coreLines(pcts []float64, cols, w int, th widgets.Theme, rows int) []string
 		return nil
 	}
 	slot := w / cols
-	barW := max(slot-10, 1) // label(4) + bar + space(1) + percent(4) + gap(1)
+	barW := max(slot-11, 1) // label(4) + bar + space(1) + percent(4) + gap(2)
 	out := make([]string, 0, rows)
 	for r := 0; r < rows && r*cols < len(pcts); r++ {
 		var sb strings.Builder
@@ -487,7 +538,7 @@ func coreLines(pcts []float64, cols, w int, th widgets.Theme, rows int) []string
 				break
 			}
 			if c > 0 {
-				sb.WriteString(" ")
+				sb.WriteString("  ")
 			}
 			fmt.Fprintf(&sb, "C%02d ", i+1)
 			sb.WriteString(widgets.Meter(barW, pcts[i], th.CPU, th))
