@@ -31,6 +31,9 @@ func colored(c color.Color, s string) string {
 // resetColor restores the terminal's default foreground color.
 const resetColor = "\x1b[39m"
 
+// resetStyle restores both default colors when leaving a heat tile.
+const resetStyle = "\x1b[0m"
+
 // activeColor returns the SGR sequence in effect at the end of s, or "" when s
 // ends in the default color. Cutting a rendered row in half drops the sequence
 // that colored the second half, so it has to be written again after the cut.
@@ -50,7 +53,7 @@ func activeColor(s string) string {
 		}
 		if s[j] == 'm' {
 			switch seq := s[i : j+1]; seq {
-			case resetColor, "\x1b[m", "\x1b[0m":
+			case resetColor, "\x1b[m", resetStyle:
 				last = ""
 			default:
 				last = seq
@@ -69,6 +72,8 @@ func width(s string) int { return ansi.StringWidth(s) }
 // would drop the reset sequence.
 func truncate(s string, w int) string { return ansi.Truncate(s, w, "") }
 
+func ellipsis(s string, w int) string { return ansi.Truncate(s, w, "…") }
+
 // fit truncates s to at most w cells and pads it with spaces to exactly w.
 // Every row of the view goes through fit, so no line can wrap.
 func fit(s string, w int) string {
@@ -84,6 +89,23 @@ func fit(s string, w int) string {
 		s += strings.Repeat(" ", w-sw)
 	}
 	return s
+}
+
+func center(s string, w int) string {
+	left := max(0, (w-width(s))/2)
+	return strings.Repeat(" ", left) + fit(s, w-left)
+}
+
+// splitLine places the right label flush to the edge, with a gap if both fit.
+func splitLine(left, right string, w int) string {
+	rw := width(right)
+	if right == "" {
+		return fit(left, w)
+	}
+	if rw >= w {
+		return fit(right, w)
+	}
+	return fit(left, w-rw-1) + " " + right
 }
 
 // blankLines returns n rows of width spaces.

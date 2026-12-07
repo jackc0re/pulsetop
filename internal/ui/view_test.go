@@ -64,7 +64,21 @@ func testSnapshot() metrics.Snapshot {
 			{Name: "Wi-Fi", RxBps: 250e3, TxBps: 40e3, RxTotal: 900 << 20, TxTotal: 100 << 20},
 			{Name: "Tailscale", RxBps: 0, TxBps: 0},
 		},
-		Disks: disks,
+		Disks:  disks,
+		DiskIO: metrics.DiskIO{ReadBps: 42e6, WriteBps: 3e6},
+		Procs: metrics.Procs{
+			Total: 186,
+			CPU: []metrics.ProcCPU{
+				{Name: "chrome.exe", CPUPct: 14.2, Threads: 38, MemBytes: 890 << 20},
+				{Name: "Code.exe", CPUPct: 6.1, MemBytes: 570 << 20},
+				{Name: "go.exe", CPUPct: 3.2, MemBytes: 96 << 20},
+			},
+			GPU: []metrics.ProcGPU{
+				{Name: "Cyberpunk2077.exe", UtilPct: 86, Engine: "3D", VRAMBytes: 5 << 30},
+				{Name: "dwm.exe", UtilPct: 3, Engine: "3D", VRAMBytes: 128 << 20},
+				{Name: "chrome.exe", UtilPct: 1, Engine: "VideoDecode", VRAMBytes: 70 << 20},
+			},
+		},
 		Temps: metrics.Temps{
 			Source:    "LibreHardwareMonitor",
 			Available: true,
@@ -90,7 +104,15 @@ func noSensorSnapshot() metrics.Snapshot {
 // newTestModel returns a model showing snap, with a few samples of history so
 // the graphs have something to draw.
 func newTestModel(snap metrics.Snapshot, w, h int) *Model {
-	m := New(&fakeSource{snap: snap, interval: time.Second})
+	return newTestModelWithLayout(snap, w, h, focusMode)
+}
+
+func newDashboardTestModel(snap metrics.Snapshot, w, h int) *Model {
+	return newTestModelWithLayout(snap, w, h, dashboardMode)
+}
+
+func newTestModelWithLayout(snap metrics.Snapshot, w, h int, mode layoutMode) *Model {
+	m := NewWithOptions(&fakeSource{snap: snap, interval: time.Second}, Options{Layout: string(mode)})
 	m.SetSize(w, h)
 	for range 8 {
 		snap.Time = snap.Time.Add(time.Second)
@@ -110,7 +132,7 @@ func TestViewFitsEverySizeAndPanelSet(t *testing.T) {
 		for _, size := range testSizes {
 			w, h := size[0], size[1]
 			for set := Panels(0); set <= AllPanels(); set++ {
-				m := newTestModel(snap, w, h)
+				m := newDashboardTestModel(snap, w, h)
 				m.visible = set
 				m.relayout()
 				frame := m.View().Content
@@ -130,7 +152,7 @@ func checkFrame(t *testing.T, name, frame string, w, h int) {
 		t.Fatalf("%s %dx%d: %d lines", name, w, h, len(lines))
 	}
 	for i, line := range lines {
-		if got := ansi.StringWidth(line); got > w {
+		if got := ansi.StringWidth(line); got != w {
 			t.Fatalf("%s %dx%d: line %d is %d cells wide: %q", name, w, h, i, got, ansi.Strip(line))
 		}
 	}
@@ -159,7 +181,7 @@ func checkTitles(t *testing.T, name string, m *Model, frame string, w, h int) {
 // TestViewHidesEmptyGPUPanel checks that a machine without a GPU loses the gpu
 // panel and the others grow into its space.
 func TestViewHidesEmptyGPUPanel(t *testing.T) {
-	m := newTestModel(noSensorSnapshot(), 120, 40)
+	m := newDashboardTestModel(noSensorSnapshot(), 120, 40)
 	frame := ansi.Strip(m.View().Content)
 	if strings.Contains(frame, "gpu") {
 		t.Error("no-GPU snapshot still draws a gpu panel")
@@ -172,18 +194,14 @@ func TestViewHidesEmptyGPUPanel(t *testing.T) {
 	}
 }
 
-// TestViewTempHints checks the two "no temperatures" messages.
-func TestViewTempHints(t *testing.T) {
-	m := newTestModel(noSensorSnapshot(), 200, 60)
-	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "temp n/a · start LibreHardwareMonitor (see README)") {
-		t.Errorf("missing the LHM hint:\n%s", got)
-	}
+// TestViewMissingTemps checks the dashboard and focus fallbacks.
+func TestViewMissingTemps(t *testing.T) {
 	snap := noSensorSnapshot()
-	snap.Temps = metrics.Temps{} // -no-lhm: no source at all
-	m = newTestModel(snap, 200, 60)
-	got := ansi.Strip(m.View().Content)
-	if !strings.Contains(got, "temp n/a") || strings.Contains(got, "LibreHardwareMonitor") {
-		t.Errorf("-no-lhm should show a bare \"temp n/a\":\n%s", got)
+	if got := plain(newDashboardTestModel(snap, 200, 60).View().Content); !strings.Contains(got, "temp n/a") {
+		t.Errorf("dashboard is missing the temperature status: %s", got)
+	}
+	if got := plain(newTestModel(snap, 200, 60).View().Content); strings.Contains(got, "Tctl") || strings.Contains(got, "0°") {
+		t.Errorf("focus shows an unavailable temperature: %s", got)
 	}
 }
 
@@ -273,7 +291,7 @@ func TestFrameCacheRebuildsOnlyOnChange(t *testing.T) {
 	}
 	// So does every state-changing key: help, a panel toggle, the adapter, and
 	// the refresh interval (it shows in the footer).
-	for _, key := range []string{"h", "2", "right", "+"} {
+	for _, key := range []string{"h", "m", "2", "right", "+"} {
 		builds = m.frameBuilds
 		pressKey(m, key)
 		_ = m.View()

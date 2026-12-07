@@ -32,7 +32,7 @@ func TestHistoryPushesOnlyNewSnapshots(t *testing.T) {
 	if got := m.hist.mem.Len(); got != 1 {
 		t.Errorf("one new snapshot pushed %d mem samples", got)
 	}
-	if got := m.hist.gpuRing(keyOf(src.snap.GPUs[0])).Len(); got != 1 {
+	if got := m.hist.gpus[keyOf(src.snap.GPUs[0])].util.Len(); got != 1 {
 		t.Errorf("one new snapshot pushed %d gpu samples", got)
 	}
 	for _, iface := range []string{"Ethernet", "Wi-Fi", "Tailscale"} {
@@ -112,7 +112,7 @@ func advance(src *fakeSource) {
 func TestHistoryPushesEmptySampleForFailedCollectors(t *testing.T) {
 	snap := testSnapshot()
 	snap.Errors = map[string]string{
-		"cpu": "boom", "mem": "boom", "gpu": "boom", "net": "boom",
+		"cpu": "boom", "mem": "boom", "gpu": "boom", "net": "boom", "diskio": "boom",
 	}
 	src := &fakeSource{snap: snap, interval: time.Second}
 	m := New(src)
@@ -126,8 +126,13 @@ func TestHistoryPushesEmptySampleForFailedCollectors(t *testing.T) {
 	if v, ok := m.hist.mem.Last(); !ok || !math.IsNaN(v) {
 		t.Errorf("mem sample %v, want NaN", v)
 	}
-	if v, ok := m.hist.gpuRing(keyOf(snap.GPUs[0])).Last(); !ok || !math.IsNaN(v) {
-		t.Errorf("gpu sample %v, want NaN", v)
+	gpu := m.hist.gpus[keyOf(snap.GPUs[0])]
+	for name, ring := range map[string]*metrics.Ring[float64]{
+		"gpu": gpu.util, "vram": gpu.vram, "power": gpu.power, "temp": gpu.temp, "disk I/O": m.hist.diskIO,
+	} {
+		if v, ok := ring.Last(); !ok || !math.IsNaN(v) {
+			t.Errorf("%s sample %v, want NaN", name, v)
+		}
 	}
 	for _, iface := range snap.Net {
 		if v, ok := m.hist.downRing(iface.Name).Last(); !ok || !math.IsNaN(v) {
@@ -206,8 +211,8 @@ func TestHistoryKeysGPUsByIndexAndName(t *testing.T) {
 	if !ok {
 		t.Fatal("the new card has no ring")
 	}
-	if ring.Len() != 1 {
-		t.Errorf("new card ring holds %d samples, want 1", ring.Len())
+	if ring.util.Len() != 1 {
+		t.Errorf("new card ring holds %d samples, want 1", ring.util.Len())
 	}
 }
 
@@ -215,7 +220,7 @@ func TestHistoryKeysGPUsByIndexAndName(t *testing.T) {
 // really draws: hiding the cpu panel moves the remaining panels up, so the
 // widest graph shrinks and the rings must shrink with it.
 func TestHistoryCapacityFollowsLayout(t *testing.T) {
-	m, _ := newModelForKeys() // 120x40, every panel
+	m := newDashboardTestModel(testSnapshot(), 120, 40)
 	m.SetSize(120, 40)
 	if got, want := m.hist.cpu.Cap(), historyCap(m.lay); got != want {
 		t.Fatalf("capacity %d, want %d from the drawn layout", got, want)
@@ -238,7 +243,7 @@ func TestHistoryCapacityFollowsLayout(t *testing.T) {
 // the layout (and the ring capacity) changes on the next sample.
 func TestHistoryCapacityFollowsGPUPresence(t *testing.T) {
 	src := &fakeSource{snap: testSnapshot(), interval: time.Second}
-	m := New(src)
+	m := NewWithOptions(src, Options{Layout: string(dashboardMode)})
 	m.visible = AllPanels() &^ (panelBit(PanelCPU) | panelBit(PanelNet))
 	m.SetSize(300, 80)
 	withGPU := m.hist.cpu.Cap()

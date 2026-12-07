@@ -18,6 +18,15 @@ const cellGlyph = "■"
 // least one cell. An empty grad falls back to th.Text, and nil colors (an empty
 // gradient in a zero Theme) draw without any color at all.
 func Meter(width int, pct float64, grad []color.Color, th Theme) string {
+	return meter(width, pct, grad, th, cellGlyph, cellGlyph)
+}
+
+// BlockMeter is Meter with distinct glyphs for filled and empty cells.
+func BlockMeter(width int, pct float64, grad []color.Color, th Theme) string {
+	return meter(width, pct, grad, th, "█", "░")
+}
+
+func meter(width int, pct float64, grad []color.Color, th Theme, full, empty string) string {
 	if width <= 0 {
 		return ""
 	}
@@ -55,11 +64,11 @@ func Meter(width int, pct float64, grad []color.Color, th Theme) string {
 		if colors != nil {
 			st.setRGB(colors[i])
 		}
-		sb.WriteString(cellGlyph)
+		sb.WriteString(full)
 	}
 	st.set(th.Muted)
 	for i := filled; i < width; i++ {
-		sb.WriteString(cellGlyph)
+		sb.WriteString(empty)
 	}
 	st.reset()
 	return sb.String()

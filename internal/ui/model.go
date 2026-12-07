@@ -1,5 +1,4 @@
-// Package ui renders pulsetop's dashboard: a btop-like arrangement of panels
-// that adapts to the terminal size and is fed by snapshots from a Source.
+// Package ui renders pulsetop's focus and dashboard layouts from snapshots.
 //
 // The model renders only when Bubble Tea calls View, which happens after a
 // tick, a key press or a resize, so an idle dashboard costs one frame per
@@ -35,13 +34,22 @@ type Source interface {
 
 // Options supplies the initial theme and receives live preference changes.
 type Options struct {
-	Theme widgets.Theme
+	Theme   widgets.Theme
+	Layout  string // "focus" (default) or "dashboard"
+	Version string
 	// KeepTerminalColors leaves the terminal's own background and foreground
 	// alone. Themes then color only text, which avoids terminals that cannot
 	// reset colors on exit (e.g. Windows Terminal before 1.22).
 	KeepTerminalColors bool
-	OnChange           func(theme string, refresh time.Duration)
+	OnChange           func(theme string, refresh time.Duration, layout string)
 }
+
+type layoutMode string
+
+const (
+	focusMode     layoutMode = "focus"
+	dashboardMode layoutMode = "dashboard"
+)
 
 var themes = widgets.Themes()
 
@@ -62,7 +70,9 @@ type tickMsg struct{ id int }
 type Model struct {
 	src      Source
 	th       widgets.Theme
-	onChange func(theme string, refresh time.Duration)
+	mode     layoutMode
+	version  string
+	onChange func(theme string, refresh time.Duration, layout string)
 	// keepTermColors leaves the terminal background and foreground alone.
 	keepTermColors bool
 
@@ -73,8 +83,7 @@ type Model struct {
 
 	snap metrics.Snapshot
 	hist history
-	// lay is the layout the frame draws with, so the rendered rects and the
-	// history ring capacity always come from the same arrangement.
+	// lay holds the dashboard panel rectangles.
 	lay Layout
 
 	interval time.Duration
@@ -87,12 +96,12 @@ type Model struct {
 	frameBuilds int // rebuilds, for tests
 }
 
-// New returns a dashboard model fed by src.
+// New returns a focus model fed by src.
 func New(src Source) *Model {
 	return NewWithOptions(src, Options{})
 }
 
-// NewWithOptions returns a dashboard model with caller-supplied preferences.
+// NewWithOptions returns a model with caller-supplied preferences.
 func NewWithOptions(src Source, opts Options) *Model {
 	if opts.Theme.Name == "" {
 		opts.Theme = widgets.DefaultTheme()
@@ -100,11 +109,16 @@ func NewWithOptions(src Source, opts Options) *Model {
 	m := &Model{
 		src:            src,
 		th:             opts.Theme,
+		mode:           focusMode,
+		version:        opts.Version,
 		onChange:       opts.OnChange,
 		keepTermColors: opts.KeepTerminalColors,
 		visible:        AllPanels(),
 		snap:           src.Latest(),
 		interval:       src.Interval(),
+	}
+	if opts.Layout == string(dashboardMode) {
+		m.mode = dashboardMode
 	}
 	if m.interval <= 0 {
 		m.interval = time.Second
@@ -139,7 +153,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// View renders the dashboard on the alternate screen.
+// View renders the active layout on the alternate screen.
 func (m *Model) View() tea.View {
 	view := tea.NewView(m.frame())
 	view.AltScreen = true
@@ -203,12 +217,13 @@ func (m *Model) push(s metrics.Snapshot) {
 		m.hist.mem.Push(s.Mem.UsedPct)
 	}
 	netFailed := failed("net")
+	gpuFailed := failed("gpu")
 	for _, g := range s.GPUs {
-		v := g.UtilPct
-		if failed("gpu") {
-			v = nanSample
-		}
-		m.hist.gpuRing(keyOf(g)).Push(v)
+		h := m.hist.gpuSeries(keyOf(g))
+		h.util.Push(sample(g.UtilPct, !gpuFailed))
+		h.vram.Push(sample(vramPercent(g), !gpuFailed && g.MemTotal > 0))
+		h.power.Push(sample(g.PowerW, !gpuFailed && g.HasPower))
+		h.temp.Push(sample(g.TempC, !gpuFailed && g.HasTemp))
 	}
 	for _, n := range s.Net {
 		rx, tx := n.RxBps, n.TxBps
@@ -218,7 +233,15 @@ func (m *Model) push(s metrics.Snapshot) {
 		m.hist.downRing(n.Name).Push(rx)
 		m.hist.upRing(n.Name).Push(tx)
 	}
+	m.hist.diskIO.Push(sample(s.DiskIO.ReadBps+s.DiskIO.WriteBps, !failed("diskio")))
 	m.hist.prune(s.GPUs, s.Net)
+}
+
+func sample(value float64, available bool) float64 {
+	if !available {
+		return nanSample
+	}
+	return value
 }
 
 // relayout recomputes the layout for the current size and visible panels, sizes
@@ -226,8 +249,12 @@ func (m *Model) push(s metrics.Snapshot) {
 // cached frame.
 func (m *Model) relayout() {
 	w, h := m.size()
-	m.lay = layout(w, h, m.visiblePanels())
-	m.hist.resize(historyCap(m.lay))
+	if m.mode == dashboardMode {
+		m.lay = layout(w, h, m.visiblePanels())
+		m.hist.resize(historyCap(m.lay))
+	} else {
+		m.hist.resize(2 * focusWidth(w, h))
+	}
 	m.invalidate()
 }
 
@@ -272,6 +299,14 @@ func (m *Model) press(msg tea.KeyPressMsg) (cmd, restart tea.Cmd) {
 		i := slices.IndexFunc(themes, func(t widgets.Theme) bool { return t.Name == m.th.Name })
 		m.th = themes[(i+1)%len(themes)]
 		m.preferencesChanged()
+	case "m":
+		if m.mode == focusMode {
+			m.mode = dashboardMode
+		} else {
+			m.mode = focusMode
+		}
+		m.relayout()
+		m.preferencesChanged()
 	case "h", "?":
 		m.help = !m.help
 		m.invalidate()
@@ -280,7 +315,7 @@ func (m *Model) press(msg tea.KeyPressMsg) (cmd, restart tea.Cmd) {
 	case "right", "down", "n":
 		m.cycleIface(1)
 	default:
-		if len(key) == 1 && key[0] >= '1' && key[0] < '1'+byte(panelCount) {
+		if m.mode == dashboardMode && len(key) == 1 && key[0] >= '1' && key[0] < '1'+byte(panelCount) {
 			m.visible.Toggle(Panel(key[0] - '1'))
 			m.relayout()
 		}
@@ -306,7 +341,7 @@ func (m *Model) stepRefresh(dir int) tea.Cmd {
 func (m *Model) preferencesChanged() {
 	m.invalidate()
 	if m.onChange != nil {
-		m.onChange(m.th.Name, m.interval)
+		m.onChange(m.th.Name, m.interval, string(m.mode))
 	}
 }
 
@@ -325,7 +360,7 @@ func nearestStep(d time.Duration) int {
 	return best
 }
 
-// frame returns the rendered dashboard, rebuilding it only when the model
+// frame returns the rendered view, rebuilding it only when the model
 // changed: View runs after every Update, including ones that changed nothing.
 func (m *Model) frame() string {
 	if m.frameValid {
@@ -337,108 +372,26 @@ func (m *Model) frame() string {
 	return m.frameCache
 }
 
-// buildFrame renders the dashboard: exactly width cells per row, at most height
-// rows, never wrapping.
+// buildFrame renders exactly width cells per row, at most height rows.
 func (m *Model) buildFrame() string {
 	w, h := m.size()
-	if w <= 0 || h <= 0 {
-		return ""
-	}
-	l := m.lay
-	if l.Width != w || l.Height != h {
-		// The size changed without SetSize (only possible from tests that poke
-		// the fields): lay out again rather than drawing the wrong grid.
-		l = layout(w, h, m.visiblePanels())
-	}
-	if l.TooSmall {
+	if w < MinWidth || h < MinHeight {
 		return m.tooSmall(w, h)
 	}
-
-	// Collect each panel's rows, then join the rows left to right. The layout
-	// never overlaps panels, so joining is enough to compose the screen.
-	type segment struct {
-		x    int
-		line string
+	var rows []string
+	if m.mode == dashboardMode {
+		rows = m.dashboardRows(w, h)
+	} else {
+		rows = m.focusRows(w, h)
 	}
-	segs := make([][]segment, h)
-	for p, r := range l.Panels {
-		for i, line := range m.panel(p, r) {
-			if y := r.Y + i; y >= 0 && y < h {
-				segs[y] = append(segs[y], segment{x: r.X, line: line})
-			}
-		}
-	}
-	rows := make([]string, h)
-	for y := range rows {
-		s := segs[y]
-		slices.SortFunc(s, func(a, b segment) int { return a.x - b.x })
-		var sb strings.Builder
-		sb.Grow(w + 32)
-		x := 0
-		for _, seg := range s {
-			if seg.x < x {
-				continue // never draw over a cell, even if a layout went wrong
-			}
-			if seg.x > x {
-				sb.WriteString(strings.Repeat(" ", seg.x-x))
-				x = seg.x
-			}
-			sb.WriteString(seg.line)
-			x += width(seg.line)
-		}
-		rows[y] = fit(sb.String(), w)
-	}
-	rows[h-footerRows] = m.footer(w)
 	if m.help {
 		rows = m.overlayHelp(rows)
 	}
 	return strings.Join(rows, "\n")
 }
 
-// footer is the one-line key hint plus any collector errors, truncated to the
-// terminal width. The key tokens are drawn in the text color and what they do in
-// the muted one, so the hints read as keys rather than as prose.
-func (m *Model) footer(w int) string {
-	type piece struct {
-		text string
-		key  bool
-	}
-	pieces := []piece{
-		{"q", true}, {" quit", false},
-		{"  t", true}, {" theme " + m.th.Name, false},
-		{"  + -", true}, {" refresh " + humanInterval(m.interval), false},
-		{"  1-5", true}, {" panels", false},
-		{"  h", true}, {" help", false},
-	}
-	if errs := m.errorsLine(); errs != "" {
-		pieces = append(pieces, piece{"  " + errs, false})
-	}
-	var sb strings.Builder
-	sb.Grow(w + 64)
-	used := 0
-	for _, p := range pieces {
-		if used >= w {
-			break
-		}
-		text := p.text
-		cropped := false
-		if used+width(text) > w {
-			text, cropped = truncate(text, w-used), true
-		}
-		c := m.th.Muted
-		if p.key {
-			c = m.th.Text
-		}
-		sb.WriteString(colored(c, text))
-		used += width(text)
-		if cropped {
-			break
-		}
-	}
-	if used < w {
-		sb.WriteString(strings.Repeat(" ", w-used))
-	}
-	return sb.String()
+func (m *Model) keyHint(key, action string) string {
+	return colored(m.th.Text, key) + colored(m.th.Dim, " "+action)
 }
 
 // errorsLine lists the collectors that failed, "cpu: <error> · disk: ...".
@@ -469,9 +422,10 @@ func (m *Model) helpLines() []string {
 	return []string{
 		"q, ctrl+c        quit",
 		"+, -             refresh faster / slower: 250ms 500ms 1s 2s 5s",
-		"1 2 3 4 5        toggle cpu, gpu, mem, net, disks",
+		"1 2 3 4 5        toggle cpu, gpu, mem, net, disks (dashboard)",
 		"left, right, n   cycle the graphed network adapter",
 		"t                theme " + m.th.Name,
+		"m                switch layout (" + string(m.mode) + ")",
 		"h, ?             close this help",
 	}
 }
@@ -524,7 +478,7 @@ func overlayBox(rows, box []string, x, y int) []string {
 		left := truncate(whole, x)
 		right := ansi.TruncateLeft(whole, x+bw, "")
 		reopen := activeColor(truncate(whole, x+bw))
-		rows[row] = fit(left+resetColor+line+resetColor+reopen+right, w)
+		rows[row] = fit(left+resetStyle+line+resetStyle+reopen+right, w)
 	}
 	return rows
 }

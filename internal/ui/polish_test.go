@@ -95,7 +95,7 @@ func TestOverlayBoxReopensColors(t *testing.T) {
 	if !strings.Contains(got[0], colored(red, "BB")) {
 		t.Errorf("the right part was not re-opened in red: %q", got[0])
 	}
-	if !strings.Contains(got[0], resetColor+"[]"+resetColor) {
+	if !strings.Contains(got[0], resetStyle+"[]"+resetStyle) {
 		t.Errorf("the box is not isolated by resets: %q", got[0])
 	}
 	// A row outside the box is left alone.
@@ -129,142 +129,106 @@ func TestTempHeatScale(t *testing.T) {
 	}
 
 	// The GPU hot-spot value is colored with the same scale.
-	m := newTestModel(testSnapshot(), 120, 40)
+	m := newDashboardTestModel(testSnapshot(), 120, 40)
 	wantHot := colored(widgets.Gradient(m.th.Temp, tempFraction(78)), "hot 78°")
 	if frame := m.View().Content; !strings.Contains(frame, wantHot) {
 		t.Error("the hot spot is not drawn with the heat scale")
 	}
 }
 
-// TestCoreGridHasTwoSpaceGaps checks the per-core grid spacing: "25%  C02".
-func TestCoreGridHasTwoSpaceGaps(t *testing.T) {
-	pcts := make([]float64, 24)
-	for i := range pcts {
-		pcts[i] = float64(i * 4)
+// TestCoreTiles checks the 12-column arrangement and readable heat tiles.
+func TestCoreTiles(t *testing.T) {
+	m := newDashboardTestModel(testSnapshot(), 160, 50)
+	lines := m.coreTiles(m.snap.CPU.PerCorePct, 12, 2)
+	if len(lines) != 2 {
+		t.Fatalf("core tile rows: got %d, want 2", len(lines))
 	}
-	for _, w := range []int{38, 62, 78, 108, 148} {
-		cols := coreColumns(w, len(pcts))
-		lines := coreLines(pcts, cols, w, widgets.DefaultTheme(), 8)
-		if len(lines) == 0 {
-			t.Fatalf("width %d: no core rows", w)
+	for i, line := range lines {
+		if got := strings.Count(line, ";48;2;"); got != 12 {
+			t.Errorf("row %d: %d heat backgrounds, want 12", i, got)
 		}
-		for _, line := range lines {
-			text := ansi.Strip(line)
-			if n := ansi.StringWidth(text); n > w {
-				t.Errorf("width %d: row is %d cells wide: %q", w, n, text)
-			}
-			// Every core label after the first is preceded by two spaces.
-			for i := 3; i+2 < len(text); i++ {
-				if text[i] != 'C' || text[i+1] < '0' || text[i+1] > '9' || text[i+2] < '0' || text[i+2] > '9' {
-					continue
-				}
-				if text[i-1] != ' ' || text[i-2] != ' ' {
-					t.Errorf("width %d: no two-space gap before %q in %q", w, text[i:i+3], text)
-					break
-				}
-			}
+		if w := width(line); w != 12*4+11 {
+			t.Errorf("row %d: width %d, want 59", i, w)
 		}
 	}
 }
 
-// TestFooterColorsKeys checks the footer: keys in the text color, descriptions
-// and errors in the muted one.
+// TestOverlayBoxReopensTile checks the foreground and background at a cut
+// through the per-core strip.
+func TestOverlayBoxReopensTile(t *testing.T) {
+	m := newDashboardTestModel(testSnapshot(), 160, 50)
+	tile := m.coreTiles([]float64{90}, 1, 1)[0]
+	base := "  " + tile + "  "
+	got := overlayBox([]string{base}, []string{"[]"}, 1, 0)[0]
+	if prefix, _, ok := strings.Cut(tile, " 90%"); !ok || !strings.Contains(got, resetStyle+prefix+"90%") {
+		t.Errorf("overlay did not restore the heat tile: %q", got)
+	}
+}
+
+// TestFooterColorsKeys checks the colors and status in both modes.
 func TestFooterColorsKeys(t *testing.T) {
-	m := newTestModel(testSnapshot(), 120, 40)
-	footer := m.footer(120)
-	text, muted := sgrPrefix(m.th.Text), sgrPrefix(m.th.Muted)
-	for _, key := range []string{"q", "  t", "  + -", "  1-5", "  h"} {
-		if !strings.Contains(footer, text+key) {
-			t.Errorf("key %q is not drawn in the text color: %q", key, footer)
+	for _, mode := range []layoutMode{focusMode, dashboardMode} {
+		m := newTestModelWithLayout(testSnapshot(), 120, 40, mode)
+		rows := strings.Split(m.View().Content, "\n")
+		footer := rows[len(rows)-1]
+		helpKey := "?"
+		if mode == dashboardMode {
+			helpKey = "h"
 		}
-	}
-	for _, desc := range []string{" quit", " theme dusk", " refresh 1s", " panels", " help"} {
-		if !strings.Contains(footer, muted+desc) {
-			t.Errorf("description %q is not muted: %q", desc, footer)
+		for _, key := range []string{"q", "m", "t", "+ -", helpKey} {
+			if !strings.Contains(footer, colored(m.th.Text, key)) {
+				t.Errorf("%s: key %q is missing or uncolored", mode, key)
+			}
 		}
-	}
-	if w := ansi.StringWidth(footer); w != 120 {
-		t.Errorf("footer is %d cells wide, want 120", w)
-	}
-
-	// Errors stay muted, and a narrow footer still fits exactly.
-	snap := testSnapshot()
-	snap.Errors = map[string]string{"lhm": "down"}
-	m = newTestModel(snap, 120, 40)
-	if footer := m.footer(120); !strings.Contains(footer, muted+"  ! lhm: down") {
-		t.Errorf("the collector error is not muted: %q", footer)
-	}
-	for _, w := range []int{1, 8, 20, 33, 60} {
-		if got := ansi.StringWidth(m.footer(w)); got != w {
-			t.Errorf("footer(%d) is %d cells wide", w, got)
+		for _, desc := range []string{" quit", " mode", " theme", " help"} {
+			if !strings.Contains(footer, colored(m.th.Dim, desc)) {
+				t.Errorf("%s: description %q is missing or uncolored", mode, desc)
+			}
+		}
+		if (mode == dashboardMode) != strings.Contains(plain(footer), "1-5 panels") {
+			t.Errorf("%s: panel keys in wrong footer: %q", mode, plain(footer))
+		}
+		status := footer
+		if mode == focusMode {
+			status = rows[0]
+		}
+		if !strings.Contains(plain(status), "theme dusk") || !strings.Contains(plain(status), "1s") {
+			t.Errorf("%s: missing theme or refresh status: %q", mode, plain(status))
 		}
 	}
 }
 
-// TestOtherAdaptersAlignColumns checks the non-graphed adapter lines: aligned
-// ↓/↑ columns, names cut to fit, and idle adapters in the muted color.
-func TestOtherAdaptersAlignColumns(t *testing.T) {
-	m := newTestModel(testSnapshot(), 120, 40)
-	_, lines := m.netContent(60, 20)
-
-	var adapterRows []string
-	for _, line := range lines[1:] {
-		text := ansi.Strip(line)
-		if strings.Contains(text, "↓") && strings.Contains(text, "B/s") && !strings.Contains(text, "session") {
-			adapterRows = append(adapterRows, line)
-		}
+func TestDashboardNetUsesSelectedAdapter(t *testing.T) {
+	m := newDashboardTestModel(testSnapshot(), 160, 50)
+	lines := m.netContent(70, 20)
+	if got := plain(lines[0]); got != "↓ 12.3 MB/s ↑ 1.2 MB/s · top Ethernet" {
+		t.Errorf("net header %q", got)
 	}
-	if len(adapterRows) != 2 {
-		t.Fatalf("%d adapter rows, want 2: %q", len(adapterRows), adapterRows)
+	if len(lines) != 20 || plain(lines[10]) != strings.Repeat("─", 70) {
+		t.Errorf("mirrored graph did not fill the space around its axis: %q", lines)
 	}
-	column := -1
-	for _, line := range adapterRows {
-		text := ansi.Strip(line)
-		i := strings.Index(text, "↓")
-		if column < 0 {
-			column = i
-		} else if i != column {
-			t.Errorf("↓ at column %d, want %d: %q", i, column, text)
-		}
-		if ansi.StringWidth(text) > 60 {
-			t.Errorf("adapter row is %d cells wide: %q", ansi.StringWidth(text), text)
-		}
-	}
-	// "Tailscale" moved nothing, so it is muted; "Wi-Fi" is not.
-	muted := sgrPrefix(m.th.Muted)
-	if !strings.HasPrefix(adapterRows[1], muted) {
-		t.Errorf("the idle adapter is not muted: %q", adapterRows[1])
-	}
-	if strings.HasPrefix(adapterRows[0], muted) {
-		t.Errorf("the busy adapter is muted: %q", adapterRows[0])
+	pressKey(m, "n")
+	if got := plain(m.netContent(70, 20)[0]); !strings.Contains(got, "↓ 250 KB/s ↑ 40.0 KB/s · top Wi-Fi") {
+		t.Errorf("net header after cycling: %q", got)
 	}
 }
 
-// TestNetSessionSummaryUsesArrows covers the summary format:
-// "session ↓ 4.0G ↑ 812M".
-func TestNetSessionSummaryUsesArrows(t *testing.T) {
-	m := newTestModel(testSnapshot(), 120, 40)
-	_, lines := m.netContent(80, 20)
-	head := ansi.Strip(lines[0])
-	if !strings.Contains(head, "session ↓ 4.0G ↑ 812M") {
-		t.Errorf("net summary %q, want it with direction arrows", head)
-	}
-	if !strings.Contains(head, "↓ 12.3 MB/s") || !strings.Contains(head, "↑ 1.2 MB/s") {
-		t.Errorf("net rates changed: %q", head)
+func TestFocusNetSessionSummaryUsesArrows(t *testing.T) {
+	m := newTestModel(testSnapshot(), 160, 50)
+	rows := m.focusNet(60)
+	if got := plain(rows[2]); got != "Ethernet · session ↓ 4.0G ↑ 812M" {
+		t.Errorf("net session summary %q, want both direction arrows", got)
 	}
 }
 
-// TestDisksInfoShowsAggregateSizes covers the disks title row: "42% 5.4T/12.7T"
-// on a wide panel, the percentage alone when it is too narrow.
-func TestDisksInfoShowsAggregateSizes(t *testing.T) {
-	m := newTestModel(testSnapshot(), 200, 60)
-	wide, _ := m.disksContent(63, 6)
-	if !strings.Contains(wide, "/") || !strings.Contains(wide, "%") {
-		t.Errorf("wide disks info %q, want percent and used/total", wide)
+func TestDashboardDisksShowIO(t *testing.T) {
+	m := newDashboardTestModel(testSnapshot(), 160, 50)
+	info, lines := m.disksContent(42, 6)
+	if info != "r 42.0 MB/s w 3.0 MB/s" {
+		t.Errorf("disk I/O header: %q", info)
 	}
-	narrow, _ := m.disksContent(disksInfoMin-6, 6)
-	if strings.Contains(narrow, "/") || !strings.Contains(narrow, "%") {
-		t.Errorf("narrow disks info %q, want the percentage alone", narrow)
+	if len(lines) != len(m.snap.Disks) || !strings.Contains(plain(lines[0]), "C:") {
+		t.Errorf("missing volumes under the header: %q", lines)
 	}
 }
 
@@ -273,7 +237,7 @@ func TestDisksInfoShowsAggregateSizes(t *testing.T) {
 func TestHelpKeysAlign(t *testing.T) {
 	m, _ := newModelForKeys()
 	helpLines := m.helpLines()
-	descriptions := []string{"quit", "refresh faster", "toggle cpu", "cycle the graphed", "theme dusk", "close this help"}
+	descriptions := []string{"quit", "refresh faster", "toggle cpu", "cycle the graphed", "theme dusk", "switch layout", "close this help"}
 	column := -1
 	for i, line := range helpLines {
 		at := strings.Index(line, descriptions[i])
