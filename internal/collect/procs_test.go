@@ -65,7 +65,7 @@ func TestTopGPUProcesses(t *testing.T) {
 		{"pid_3_luid_0x0_0x1_phys_0", 42},
 	}
 	want := []metrics.ProcGPU{
-		{PID: 1, Name: "p1.exe", UtilPct: 100, Engine: "3D", VRAMBytes: 5 << 30},
+		{PID: 1, Name: "p1.exe", UtilPct: 100, Engine: "Copy", VRAMBytes: 5 << 30},
 		{PID: 2, Name: "p2.exe", UtilPct: 85, Engine: "3D"},
 		{PID: 3, Name: "p3.exe", UtilPct: 50, Engine: "3D", VRAMBytes: 42},
 		{PID: 4, Name: "p4.exe", UtilPct: 50, Engine: "3D"},

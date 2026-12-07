@@ -20,6 +20,7 @@ func physicalDiskCounters(ctx context.Context) (map[string]disk.IOCountersStat, 
 		return nil, err
 	}
 	counters := make(map[string]disk.IOCountersStat, len(devices))
+	var firstErr error
 	for _, device := range devices {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -32,8 +33,15 @@ func physicalDiskCounters(ctx context.Context) (map[string]disk.IOCountersStat, 
 			errors.Is(err, windows.ERROR_INVALID_FUNCTION), errors.Is(err, windows.ERROR_NOT_SUPPORTED):
 			// The disk was removed, is not ready, or has no performance counters.
 		default:
-			return nil, fmt.Errorf("sample %s: %w", device, err)
+			// One unreadable disk (e.g. access denied) must not hide the
+			// others' traffic; fail only when no disk could be read.
+			if firstErr == nil {
+				firstErr = fmt.Errorf("sample %s: %w", device, err)
+			}
 		}
+	}
+	if len(counters) == 0 && firstErr != nil {
+		return nil, firstErr
 	}
 	return counters, nil
 }

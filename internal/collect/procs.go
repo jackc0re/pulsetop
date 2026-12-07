@@ -200,7 +200,9 @@ func topGPUProcesses(processes map[uint32]processCPU, engines []gpuEngineSample,
 		if byPID[pid] == nil {
 			byPID[pid] = make(map[string]float64)
 		}
-		byPID[pid][engine] += sample.utilPct
+		// Like Task Manager, a process's load is its busiest single engine
+		// instance, not the sum of several engines of the same type.
+		byPID[pid][engine] = max(byPID[pid][engine], sample.utilPct)
 	}
 	vram := make(map[uint32]uint64, len(byPID))
 	for _, sample := range memory {

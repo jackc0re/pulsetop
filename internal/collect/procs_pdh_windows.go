@@ -131,10 +131,21 @@ func (q *gpuProcessQuery) formatted(ctx context.Context, counter uintptr, format
 		if ctx.Err() != nil {
 			break
 		}
-		var count uint32
-		size := uint32(len(q.buffer) * 8)
-		ptr := unsafe.Pointer(unsafe.SliceData(q.buffer))
+		// Ask for the required size first: PDH only guarantees to report it
+		// when the size passed in is zero, and an undersized nonzero buffer
+		// may fail with PDH_INVALID_ARGUMENT instead of PDH_MORE_DATA.
+		var count, size uint32
 		status, _, _ := pdhGetFormattedArray.Call(counter, uintptr(format), uintptr(unsafe.Pointer(&size)),
+			uintptr(unsafe.Pointer(&count)), 0)
+		if (uint32(status) != pdhMoreData && uint32(status) != 0) || size == 0 {
+			return nil
+		}
+		if needed := int((uint64(size) + 7) / 8); needed > len(q.buffer) {
+			q.buffer = make([]uint64, needed)
+		}
+		size = uint32(len(q.buffer) * 8)
+		ptr := unsafe.Pointer(unsafe.SliceData(q.buffer))
+		status, _, _ = pdhGetFormattedArray.Call(counter, uintptr(format), uintptr(unsafe.Pointer(&size)),
 			uintptr(unsafe.Pointer(&count)), uintptr(ptr))
 		switch uint32(status) {
 		case 0:
@@ -143,8 +154,7 @@ func (q *gpuProcessQuery) formatted(ctx context.Context, counter uintptr, format
 			}
 			return nil
 		case pdhMoreData:
-			needed := int((uint64(size) + 7) / 8)
-			q.buffer = make([]uint64, max(needed, len(q.buffer)*2))
+			// Instances appeared between the two calls; size the buffer again.
 		default:
 			return nil
 		}
