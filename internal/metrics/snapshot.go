@@ -8,13 +8,15 @@ import "time"
 
 // Snapshot is one consistent view of every metric pulsetop shows.
 type Snapshot struct {
-	Time  time.Time // when the hub last merged a collector result
-	CPU   CPU
-	GPUs  []GPU // one per GPU; empty when there is no supported GPU
-	Mem   Mem
-	Net   []NetIface // one per adapter, stable order (by name)
-	Disks []Disk     // one per volume, stable order (by mount point)
-	Temps Temps
+	Time   time.Time // when the hub last merged a collector result
+	CPU    CPU
+	GPUs   []GPU // one per GPU; empty when there is no supported GPU
+	Mem    Mem
+	Net    []NetIface // one per adapter, stable order (by name)
+	Disks  []Disk     // one per volume, stable order (by mount point)
+	Temps  Temps
+	DiskIO DiskIO // whole-machine disk throughput
+	Procs  Procs  // busiest processes, sampled at most once a second
 	// Errors maps a collector name to its last error ("" entries are removed).
 	// A collector that fails keeps its previous values in the snapshot.
 	Errors map[string]string
@@ -94,4 +96,40 @@ type Temps struct {
 	Available bool          // false: source not reachable, show "n/a" and a hint
 	CPU       []TempReading // main reading first (Tctl/Tdie), then CCDs
 	GPU       []TempReading // extra GPU temps NVML lacks, e.g. "Hot Spot"
+}
+
+// DiskIO is the combined read and write throughput of all physical disks, in
+// bytes per second over the real elapsed time between two samples.
+type DiskIO struct {
+	ReadBps  float64
+	WriteBps float64
+}
+
+// Procs lists the busiest processes. Both lists are sorted busiest first and
+// hold at most a handful of entries; either may be empty (e.g. the GPU source
+// is unavailable). Sampled is when the lists were last computed.
+type Procs struct {
+	Sampled time.Time
+	Total   int       // number of running processes
+	CPU     []ProcCPU // by CPUPct, descending
+	GPU     []ProcGPU // by UtilPct, descending
+}
+
+// ProcCPU is one process's processor load. CPUPct is a share of the whole
+// machine (0–100, like Task Manager), not of one core.
+type ProcCPU struct {
+	PID      uint32
+	Name     string // executable name, e.g. "chrome.exe"; grouped processes are not merged
+	CPUPct   float64
+	MemBytes uint64 // working set
+	Threads  int
+}
+
+// ProcGPU is one process's GPU load, summed over its engines of one kind.
+type ProcGPU struct {
+	PID       uint32
+	Name      string
+	UtilPct   float64 // 0–100
+	Engine    string  // busiest engine type, e.g. "3D", "Copy", "VideoEncode", "Compute_0"
+	VRAMBytes uint64  // dedicated GPU memory in use; 0 if unknown
 }

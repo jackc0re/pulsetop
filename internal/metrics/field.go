@@ -11,6 +11,8 @@ const (
 	FieldNet
 	FieldDisks
 	FieldTemps
+	FieldDiskIO
+	FieldProcs
 )
 
 // CopyFields copies the fields named in f from src into dst.
@@ -32,5 +34,11 @@ func CopyFields(dst *Snapshot, src *Snapshot, f Field) {
 	}
 	if f&FieldTemps != 0 {
 		dst.Temps = src.Temps
+	}
+	if f&FieldDiskIO != 0 {
+		dst.DiskIO = src.DiskIO
+	}
+	if f&FieldProcs != 0 {
+		dst.Procs = src.Procs
 	}
 }
