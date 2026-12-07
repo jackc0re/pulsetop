@@ -120,7 +120,7 @@ func (m *Model) tempsLine() string {
 	}
 	parts := make([]string, 0, len(temps.CPU))
 	for _, r := range temps.CPU {
-		c := widgets.Gradient(m.th.Temp, tempFraction(r.Celsius))
+		c := widgets.HeatColor(m.th, tempFraction(r.Celsius))
 		parts = append(parts, colored(c, fmt.Sprintf("%s %.1f°", r.Label, r.Celsius)))
 	}
 	return strings.Join(parts, "  ")
@@ -199,7 +199,7 @@ func (m *Model) gpuSection(g metrics.GPU, w, budget int, multi bool) []string {
 			memPct = float64(g.MemUsed) / float64(g.MemTotal) * 100
 		}
 		vram := widgets.HumanBytes(g.MemUsed) + "/" + widgets.HumanBytes(g.MemTotal)
-		lines = append(lines, barLine("vram", " ", memPct, vram, m.th.GPU, w, m.th))
+		lines = append(lines, barLine("vram", " ", memPct, vram, m.th.VRAM, w, m.th))
 	}
 	if showStats {
 		if stats := m.gpuStats(g); stats != "" {
@@ -216,11 +216,11 @@ func (m *Model) gpuSection(g metrics.GPU, w, budget int, multi bool) []string {
 func (m *Model) gpuStats(g metrics.GPU) string {
 	var parts []string
 	if g.HasTemp {
-		c := widgets.Gradient(m.th.Temp, tempFraction(g.TempC))
+		c := widgets.HeatColor(m.th, tempFraction(g.TempC))
 		parts = append(parts, colored(c, fmt.Sprintf("%.0f°", g.TempC)))
 	}
 	if hot, ok := m.hotSpot(); ok {
-		c := widgets.Gradient(m.th.Temp, tempFraction(hot))
+		c := widgets.HeatColor(m.th, tempFraction(hot))
 		parts = append(parts, colored(c, fmt.Sprintf("hot %.0f°", hot)))
 	}
 	if g.HasPower {
@@ -541,7 +541,8 @@ func coreLines(pcts []float64, cols, w int, th widgets.Theme, rows int) []string
 				sb.WriteString("  ")
 			}
 			fmt.Fprintf(&sb, "C%02d ", i+1)
-			sb.WriteString(widgets.Meter(barW, pcts[i], th.CPU, th))
+			heat := widgets.HeatColor(th, pcts[i]/100)
+			sb.WriteString(widgets.Meter(barW, pcts[i], []color.Color{heat}, th))
 			sb.WriteString(" ")
 			sb.WriteString(widgets.Percent(pcts[i]))
 		}

@@ -33,6 +33,14 @@ type Source interface {
 	SetInterval(time.Duration)
 }
 
+// Options supplies the initial theme and receives live preference changes.
+type Options struct {
+	Theme    widgets.Theme
+	OnChange func(theme string, refresh time.Duration)
+}
+
+var themes = widgets.Themes()
+
 // refreshSteps are the intervals "+" and "-" walk through.
 var refreshSteps = []time.Duration{
 	250 * time.Millisecond,
@@ -48,8 +56,9 @@ type tickMsg struct{ id int }
 
 // Model is the Bubble Tea model of the dashboard.
 type Model struct {
-	src Source
-	th  widgets.Theme
+	src      Source
+	th       widgets.Theme
+	onChange func(theme string, refresh time.Duration)
 
 	width, height int
 	visible       Panels
@@ -74,9 +83,18 @@ type Model struct {
 
 // New returns a dashboard model fed by src.
 func New(src Source) *Model {
+	return NewWithOptions(src, Options{})
+}
+
+// NewWithOptions returns a dashboard model with caller-supplied preferences.
+func NewWithOptions(src Source, opts Options) *Model {
+	if opts.Theme.Name == "" {
+		opts.Theme = widgets.DefaultTheme()
+	}
 	m := &Model{
 		src:      src,
-		th:       widgets.DefaultTheme(),
+		th:       opts.Theme,
+		onChange: opts.OnChange,
 		visible:  AllPanels(),
 		snap:     src.Latest(),
 		interval: src.Interval(),
@@ -119,6 +137,8 @@ func (m *Model) View() tea.View {
 	view := tea.NewView(m.frame())
 	view.AltScreen = true
 	view.WindowTitle = "pulsetop"
+	view.BackgroundColor = m.th.Bg
+	view.ForegroundColor = m.th.Text
 	return view
 }
 
@@ -239,6 +259,10 @@ func (m *Model) press(msg tea.KeyPressMsg) (cmd, restart tea.Cmd) {
 		return nil, m.stepRefresh(-1)
 	case "-", "_":
 		return nil, m.stepRefresh(1)
+	case "t":
+		i := slices.IndexFunc(themes, func(t widgets.Theme) bool { return t.Name == m.th.Name })
+		m.th = themes[(i+1)%len(themes)]
+		m.preferencesChanged()
 	case "h", "?":
 		m.help = !m.help
 		m.invalidate()
@@ -265,9 +289,16 @@ func (m *Model) stepRefresh(dir int) tea.Cmd {
 	}
 	m.interval = refreshSteps[next]
 	m.src.SetInterval(m.interval)
-	m.invalidate() // the footer shows the interval
-	m.tickID++     // the pending tick is stale now
+	m.preferencesChanged()
+	m.tickID++ // the pending tick is stale now
 	return m.tick()
+}
+
+func (m *Model) preferencesChanged() {
+	m.invalidate()
+	if m.onChange != nil {
+		m.onChange(m.th.Name, m.interval)
+	}
 }
 
 // nearestStep is the index in refreshSteps closest to d.
@@ -365,6 +396,7 @@ func (m *Model) footer(w int) string {
 	}
 	pieces := []piece{
 		{"q", true}, {" quit", false},
+		{"  t", true}, {" theme " + m.th.Name, false},
 		{"  + -", true}, {" refresh " + humanInterval(m.interval), false},
 		{"  1-5", true}, {" panels", false},
 		{"  h", true}, {" help", false},
@@ -424,12 +456,15 @@ func humanInterval(d time.Duration) string {
 }
 
 // helpLines is the key reference shown by the help overlay.
-var helpLines = []string{
-	"q, ctrl+c        quit",
-	"+, -             refresh faster / slower: 250ms 500ms 1s 2s 5s",
-	"1 2 3 4 5        toggle cpu, gpu, mem, net, disks",
-	"left, right, n   cycle the graphed network adapter",
-	"h, ?             close this help",
+func (m *Model) helpLines() []string {
+	return []string{
+		"q, ctrl+c        quit",
+		"+, -             refresh faster / slower: 250ms 500ms 1s 2s 5s",
+		"1 2 3 4 5        toggle cpu, gpu, mem, net, disks",
+		"left, right, n   cycle the graphed network adapter",
+		"t                theme " + m.th.Name,
+		"h, ?             close this help",
+	}
 }
 
 // helpBox is the key reference as a box of lines.
@@ -438,7 +473,8 @@ func (m *Model) helpBox(w int) []string {
 	if bw < 8 {
 		return nil
 	}
-	box := widgets.Box("keys", strings.Join(helpLines, "\n"), bw, len(helpLines)+2, m.th)
+	lines := m.helpLines()
+	box := widgets.Box("keys", strings.Join(lines, "\n"), bw, len(lines)+2, m.th)
 	return strings.Split(box, "\n")
 }
 

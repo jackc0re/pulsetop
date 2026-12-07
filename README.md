@@ -19,8 +19,9 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o pulsetop.exe ./cmd/pulsetop
 ## Use
 
 ```sh
-pulsetop                 # 1 s refresh
-pulsetop -refresh 500ms  # 250ms to 5s
+pulsetop                 # 250 ms refresh by default
+pulsetop -refresh 500ms   # 250ms to 5s
+pulsetop --theme paper    # dusk, ember, glacier, phosphor, sakura, paper
 pulsetop -no-lhm         # don't read temperatures from LibreHardwareMonitor
 pulsetop -lhm-url http://localhost:8085/data.json
 ```
@@ -28,10 +29,15 @@ pulsetop -lhm-url http://localhost:8085/data.json
 | Key | Action |
 |---|---|
 | `q`, `ctrl+c` | quit |
+| `t` | cycle themes |
 | `+` / `-` | refresh faster / slower (250ms, 500ms, 1s, 2s, 5s) |
 | `1` … `5` | toggle the cpu, gpu, mem, net, disks panels |
 | `←` / `→`, `n` | cycle the graphed network adapter |
 | `h`, `?` | help |
+
+Theme and refresh changes made with the keys are saved on exit to
+`%APPDATA%\pulsetop\config.toml` on Windows, or `pulsetop/config.toml` under the
+user configuration directory on other systems. Command-line flags override saved values.
 
 The layout adapts to the terminal size (wide, medium and narrow arrangements); hidden panels give
 their space to the others. A truecolor terminal is recommended (Windows Terminal, Herdr).
@@ -63,7 +69,7 @@ Everything else works without it; the CPU panel then shows `temp n/a`.
 
 ## Resource use
 
-Measured on a Ryzen 9 5900X / RTX 3070 / Windows 11 at the default 1 s refresh: about **0.13 % CPU**
+Measured on a Ryzen 9 5900X / RTX 3070 / Windows 11 at a 1 s refresh: about **0.13 % CPU**
 (of the whole machine) and about **50 MB** private working set, of which roughly 22 MB is NVIDIA's
 `nvml.dll` and driver libraries. One frame renders in under 1 ms.
 

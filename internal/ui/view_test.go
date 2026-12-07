@@ -296,7 +296,7 @@ func TestFrameCacheRebuildsOnlyOnChange(t *testing.T) {
 func TestFooterSanitizesCollectorErrors(t *testing.T) {
 	snap := testSnapshot()
 	snap.Errors = map[string]string{
-		"lhm": "Get \"http://localhost:8085/data.json\": dial tcp\n\tconnection refused\r\n",
+		"lhm": "Get \"http://localhost\": dial tcp\n\tconnection refused\r\n",
 		"net": "boom\x00\x1b[31mred",
 	}
 	m := newTestModel(snap, 120, 40)

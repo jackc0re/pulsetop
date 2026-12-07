@@ -108,10 +108,9 @@ func TestOverlayBoxReopensColors(t *testing.T) {
 func TestTempHeatScale(t *testing.T) {
 	th := widgets.DefaultTheme()
 	want := []color.Color{
-		lipgloss.Color("#2ee36b"),
-		lipgloss.Color("#e8e337"),
-		lipgloss.Color("#ff9a3c"),
-		lipgloss.Color("#e8453c"),
+		lipgloss.Color("#3ddc97"),
+		lipgloss.Color("#f2cc60"),
+		lipgloss.Color("#ff6b6b"),
 	}
 	if len(th.Temp) != len(want) {
 		t.Fatalf("%d temp stops, want %d", len(th.Temp), len(want))
@@ -174,12 +173,12 @@ func TestFooterColorsKeys(t *testing.T) {
 	m := newTestModel(testSnapshot(), 120, 40)
 	footer := m.footer(120)
 	text, muted := sgrPrefix(m.th.Text), sgrPrefix(m.th.Muted)
-	for _, key := range []string{"q", "  + -", "  1-5", "  h"} {
+	for _, key := range []string{"q", "  t", "  + -", "  1-5", "  h"} {
 		if !strings.Contains(footer, text+key) {
 			t.Errorf("key %q is not drawn in the text color: %q", key, footer)
 		}
 	}
-	for _, desc := range []string{" quit", " refresh 1s", " panels", " help"} {
+	for _, desc := range []string{" quit", " theme dusk", " refresh 1s", " panels", " help"} {
 		if !strings.Contains(footer, muted+desc) {
 			t.Errorf("description %q is not muted: %q", desc, footer)
 		}
@@ -272,7 +271,9 @@ func TestDisksInfoShowsAggregateSizes(t *testing.T) {
 // TestHelpKeysAlign checks the key column: every description starts at the same
 // column and "n" sits in the key part of the adapter line.
 func TestHelpKeysAlign(t *testing.T) {
-	descriptions := []string{"quit", "refresh faster", "toggle cpu", "cycle the graphed", "close this help"}
+	m, _ := newModelForKeys()
+	helpLines := m.helpLines()
+	descriptions := []string{"quit", "refresh faster", "toggle cpu", "cycle the graphed", "theme dusk", "close this help"}
 	column := -1
 	for i, line := range helpLines {
 		at := strings.Index(line, descriptions[i])

@@ -1,10 +1,16 @@
 package ui
 
 import (
+	"bytes"
+	"context"
+	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/jackc0re/pulsetop/internal/ui/widgets"
 )
 
 // keyPress builds the key message a terminal sends for a single character or
@@ -32,6 +38,91 @@ func newModelForKeys() (*Model, *fakeSource) {
 	m := New(src)
 	m.SetSize(120, 40)
 	return m, src
+}
+
+func TestThemeKeyCyclesAndWraps(t *testing.T) {
+	src := &fakeSource{snap: testSnapshot(), interval: 250 * time.Millisecond}
+	var changes []string
+	m := NewWithOptions(src, Options{
+		OnChange: func(theme string, refresh time.Duration) {
+			changes = append(changes, theme)
+			if refresh != src.Interval() {
+				t.Errorf("callback refresh = %v, want %v", refresh, src.Interval())
+			}
+		},
+	})
+	m.SetSize(120, 40)
+	first := m.View()
+	if m.th.Name != "dusk" {
+		t.Fatalf("initial theme = %q, want dusk", m.th.Name)
+	}
+	for i, name := range []string{"ember", "glacier", "phosphor", "sakura", "paper", "dusk"} {
+		pressKey(m, "t")
+		view := m.View()
+		if m.th.Name != name || len(changes) != i+1 || changes[i] != name {
+			t.Fatalf("theme = %q and changes = %v after %d presses, want %q", m.th.Name, changes, i+1, name)
+		}
+		if view.BackgroundColor != m.th.Bg || view.ForegroundColor != m.th.Text {
+			t.Errorf("%s view colors = %v, %v", name, view.BackgroundColor, view.ForegroundColor)
+		}
+		if !strings.Contains(ansi.Strip(view.Content), "t theme "+name) {
+			t.Errorf("footer did not show %q after cycling", name)
+		}
+	}
+	if got := m.View().Content; got != first.Content {
+		t.Error("cycling back to dusk changed the original frame")
+	}
+}
+
+func TestInitialThemeAndRefreshPreference(t *testing.T) {
+	theme, _ := widgets.ThemeByName("paper")
+	src := &fakeSource{snap: testSnapshot(), interval: 250 * time.Millisecond}
+	var refreshes []time.Duration
+	m := NewWithOptions(src, Options{
+		Theme: theme,
+		OnChange: func(name string, refresh time.Duration) {
+			if name != "paper" {
+				t.Errorf("callback theme = %q, want paper", name)
+			}
+			refreshes = append(refreshes, refresh)
+		},
+	})
+	pressKey(m, "h")
+	view := m.View()
+	if view.BackgroundColor != theme.Bg || view.ForegroundColor != theme.Text {
+		t.Errorf("initial view does not use paper colors")
+	}
+	if !strings.Contains(ansi.Strip(view.Content), "t                theme paper") {
+		t.Error("help overlay did not show the current theme and key")
+	}
+	pressKey(m, "+") // already at the fastest step
+	pressKey(m, "-")
+	pressKey(m, "+")
+	if len(refreshes) != 2 || refreshes[0] != 500*time.Millisecond || refreshes[1] != 250*time.Millisecond {
+		t.Errorf("preference changes = %v, want [500ms 250ms]", refreshes)
+	}
+}
+
+func TestThemeColorsResetOnQuit(t *testing.T) {
+	theme, _ := widgets.ThemeByName("paper")
+	m := NewWithOptions(&fakeSource{interval: time.Second}, Options{Theme: theme})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	program := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(strings.NewReader("q")),
+		tea.WithOutput(&out), tea.WithEnvironment([]string{"TERM=xterm-256color"}))
+	if _, err := program.Run(); err != nil {
+		t.Fatal(err)
+	}
+	output := out.String()
+	for _, seq := range [][2]string{
+		{ansi.SetBackgroundColor("#f5f3ec"), ansi.ResetBackgroundColor},
+		{ansi.SetForegroundColor("#2a2a28"), ansi.ResetForegroundColor},
+	} {
+		if set := strings.Index(output, seq[0]); set < 0 || strings.LastIndex(output, seq[1]) <= set {
+			t.Errorf("renderer did not emit %q followed by %q", seq[0], seq[1])
+		}
+	}
 }
 
 func TestRefreshKeysWalkTheSteps(t *testing.T) {
