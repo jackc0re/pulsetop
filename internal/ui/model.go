@@ -204,6 +204,7 @@ func (m *Model) push(s metrics.Snapshot) {
 		_, bad := s.Errors[collector]
 		return bad
 	}
+	m.hist.times.Push(s.Time)
 	switch {
 	case failed("cpu"):
 		m.hist.cpu.Push(nanSample)

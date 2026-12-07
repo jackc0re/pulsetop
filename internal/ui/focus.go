@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -176,10 +177,27 @@ func (m *Model) focusHero(w int, b focusRows, history []float64) []string {
 	return left
 }
 
-func focusTimeAxis(w int, interval time.Duration) string {
-	seconds := strconv.FormatFloat((time.Duration(2*w) * interval).Seconds(), 'f', -1, 64)
-	return "-" + seconds + "s ····· now ▏"
+// focusTimeAxis labels a graph's time span, e.g. "-64s ····· now ▏".
+func focusTimeAxis(span time.Duration) string {
+	return "-" + spanText(span) + " ····· now ▏"
 }
+
+// spanText formats a span compactly: tenths of a second below 10s, whole
+// seconds below two minutes, then minutes and seconds.
+func spanText(d time.Duration) string {
+	switch {
+	case d < 10*time.Second:
+		return strconv.FormatFloat(math.Round(d.Seconds()*10)/10, 'f', -1, 64) + "s"
+	case d < 2*time.Minute:
+		return strconv.Itoa(int(math.Round(d.Seconds()))) + "s"
+	default:
+		s := int(math.Round(d.Seconds()))
+		return fmt.Sprintf("%dm%02ds", s/60, s%60)
+	}
+}
+
+// graphSpan is the time a graph w cells wide shows (two samples per cell).
+func (m *Model) graphSpan(w int) time.Duration { return m.hist.span(2*w, m.interval) }
 
 func (m *Model) focusGraph(w int, b focusRows, cpu []float64) []string {
 	rows := make([]string, 0, b.graph+5)
@@ -191,7 +209,7 @@ func (m *Model) focusGraph(w int, b focusRows, cpu []float64) []string {
 	}
 	if len(m.snap.GPUs) == 0 {
 		rows = append(rows, graphLines(cpu, w, b.graph, 100, m.th.CPU)...)
-		return append(rows, axis(w, m.th.Border), splitLine("", label(focusTimeAxis(w, m.interval)), w))
+		return append(rows, axis(w, m.th.Border), splitLine("", label(focusTimeAxis(m.graphSpan(w))), w))
 	}
 	up := (b.graph + 1) / 2
 	rows = append(rows, graphLines(cpu, w, up, 100, m.th.CPU)...)
@@ -201,7 +219,7 @@ func (m *Model) focusGraph(w int, b focusRows, cpu []float64) []string {
 	if b.guides {
 		rows = append(rows, guide)
 	}
-	return append(rows, splitLine(label("gpu ↓"), label(focusTimeAxis(w, m.interval)), w))
+	return append(rows, splitLine(label("gpu ↓"), label(focusTimeAxis(m.graphSpan(w))), w))
 }
 
 func (m *Model) focusInfo(w int) []string {

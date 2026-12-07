@@ -1,6 +1,10 @@
 package ui
 
-import "github.com/jackc0re/pulsetop/internal/metrics"
+import (
+	"time"
+
+	"github.com/jackc0re/pulsetop/internal/metrics"
+)
 
 // minHistory is the smallest history ring. A ring holds two samples per graph
 // cell (braille cells are two samples wide), so the minimum covers a graph of
@@ -21,12 +25,16 @@ func keyOf(g metrics.GPU) gpuKey { return gpuKey{Index: g.Index, Name: g.Name} }
 // of the widest graph the current layout draws.
 type history struct {
 	capacity int
-	cpu      *metrics.Ring[float64]
-	mem      *metrics.Ring[float64]
-	diskIO   *metrics.Ring[float64]
-	gpus     map[gpuKey]gpuHistory
-	down     map[string]*metrics.Ring[float64]
-	up       map[string]*metrics.Ring[float64]
+	// times holds when each sample was taken, aligned with every series, so
+	// the time axis reflects the samples on screen even after the refresh
+	// interval changed.
+	times  *metrics.Ring[time.Time]
+	cpu    *metrics.Ring[float64]
+	mem    *metrics.Ring[float64]
+	diskIO *metrics.Ring[float64]
+	gpus   map[gpuKey]gpuHistory
+	down   map[string]*metrics.Ring[float64]
+	up     map[string]*metrics.Ring[float64]
 }
 
 type gpuHistory struct {
@@ -35,6 +43,7 @@ type gpuHistory struct {
 
 func (h *history) init(capacity int) {
 	h.capacity = max(capacity, minHistory)
+	h.times = metrics.NewRing[time.Time](h.capacity)
 	h.cpu = metrics.NewRing[float64](h.capacity)
 	h.mem = metrics.NewRing[float64](h.capacity)
 	h.diskIO = metrics.NewRing[float64](h.capacity)
@@ -55,6 +64,7 @@ func (h *history) resize(capacity int) {
 		h.init(capacity)
 		return
 	}
+	h.times.Resize(capacity)
 	h.cpu.Resize(capacity)
 	h.mem.Resize(capacity)
 	h.diskIO.Resize(capacity)
@@ -164,4 +174,28 @@ func historyCap(l Layout) int {
 		}
 	}
 	return max(minHistory, 2*widest)
+}
+
+// span is how much time the newest samples of a graph cover. Recorded
+// timestamps are used where there are any; the part of the graph not filled
+// yet counts at the current interval. Each sample stands for one interval, so
+// samples taken at a steady interval i span samples*i.
+func (h *history) span(samples int, interval time.Duration) time.Duration {
+	if samples <= 0 {
+		return 0
+	}
+	n := 0
+	if h.times != nil {
+		n = h.times.Len()
+	}
+	visible := min(n, samples)
+	span := time.Duration(samples-visible) * interval
+	if visible > 0 {
+		newest, oldest := h.times.At(n-1), h.times.At(n-visible)
+		if d := newest.Sub(oldest); d > 0 {
+			span += d
+		}
+		span += interval
+	}
+	return span
 }

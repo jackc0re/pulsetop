@@ -154,11 +154,17 @@ func TestHistoryStatsAndFocusAxis(t *testing.T) {
 	if peak, avg, ok := historyStats([]float64{0, 0}, 2); !ok || peak != 0 || avg != 0 {
 		t.Error("zero-utilization samples should count")
 	}
-	if got := focusTimeAxis(128, 250*time.Millisecond); got != "-64s ····· now ▏" {
+	if got := focusTimeAxis(256 * 250 * time.Millisecond); got != "-64s ····· now ▏" {
 		t.Errorf("128 graph cells, 250ms: %q", got)
 	}
-	if got := focusTimeAxis(75, 250*time.Millisecond); got != "-37.5s ····· now ▏" {
-		t.Errorf("75 graph cells, 250ms: %q", got)
+	for d, want := range map[time.Duration]string{
+		7500 * time.Millisecond:  "7.5s",
+		37500 * time.Millisecond: "38s",
+		138 * time.Second:        "2m18s",
+	} {
+		if got := spanText(d); got != want {
+			t.Errorf("spanText(%v) = %q, want %q", d, got, want)
+		}
 	}
 	m := NewWithOptions(&fakeSource{snap: testSnapshot(), interval: 250 * time.Millisecond}, Options{Version: "0.1.0"})
 	m.SetSize(160, 50) // 138 graph cells or 276 samples
@@ -170,7 +176,7 @@ func TestHistoryStatsAndFocusAxis(t *testing.T) {
 		}
 	}
 	pressKey(m, "-")
-	if !strings.Contains(plain(m.View().Content), "-138s ····· now") {
+	if !strings.Contains(plain(m.View().Content), "-2m18s ····· now") {
 		t.Error("changing the interval did not update the focus time axis")
 	}
 	pressKey(m, "m")
@@ -178,5 +184,35 @@ func TestHistoryStatsAndFocusAxis(t *testing.T) {
 		if !strings.Contains(plain(m.View().Content), text) {
 			t.Errorf("dashboard frame is missing %q", text)
 		}
+	}
+}
+
+// The time axis follows the samples on screen: after "-" doubles the interval,
+// a graph still full of 250ms samples keeps its span until they scroll away.
+func TestFocusTimeAxisFollowsSamples(t *testing.T) {
+	m := NewWithOptions(&fakeSource{snap: testSnapshot(), interval: 250 * time.Millisecond}, Options{})
+	m.SetSize(160, 50)
+	const w = 138 // graph cells at 160x50
+	start := time.Unix(1_700_000_000, 0)
+	for i := range 2 * w {
+		m.hist.times.Push(start.Add(time.Duration(i) * 250 * time.Millisecond))
+	}
+	if got := spanText(m.graphSpan(w)); got != "69s" {
+		t.Fatalf("full 250ms history spans %s, want 69s", got)
+	}
+	pressKey(m, "-")
+	if got := spanText(m.graphSpan(w)); got != "69s" {
+		t.Errorf("right after the interval change the span is %s, want still 69s", got)
+	}
+	last := start.Add(time.Duration(2*w-1) * 250 * time.Millisecond)
+	for i := range w { // half the graph is now 500ms samples
+		m.hist.times.Push(last.Add(time.Duration(i+1) * 500 * time.Millisecond))
+	}
+	if got := spanText(m.graphSpan(w)); got != "104s" {
+		t.Errorf("half 250ms, half 500ms samples span %s, want 104s", got)
+	}
+	empty := NewWithOptions(&fakeSource{snap: testSnapshot(), interval: time.Second}, Options{})
+	if got := empty.hist.span(10, time.Second); got != 10*time.Second {
+		t.Errorf("empty history spans %v, want the interval times the samples", got)
 	}
 }
