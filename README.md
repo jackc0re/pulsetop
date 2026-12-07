@@ -3,17 +3,80 @@
 A minimal, fast system monitor for the terminal, in the spirit of btop, built with Go and
 [Bubble Tea](https://github.com/charmbracelet/bubbletea). No admin rights needed on Windows.
 
-Shows CPU usage and temperature, GPU usage, temperature and VRAM, memory, network up/down graphs and disk space.
+Shows CPU usage (total and per core) and temperatures, GPU usage, temperature, VRAM, power and clocks,
+memory and pagefile, network up/down graphs per adapter, and disk space per volume.
 
-> Status: early scaffold. See [PLAN.md](PLAN.md).
+## Install
+
+Needs Go 1.26 or newer. pulsetop is pure Go (no cgo), so it builds to one static `.exe`:
+
+```sh
+go install github.com/jackc0re/pulsetop/cmd/pulsetop@latest
+# or, from a checkout
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o pulsetop.exe ./cmd/pulsetop
+```
+
+## Use
+
+```sh
+pulsetop                 # 1 s refresh
+pulsetop -refresh 500ms  # 250ms to 5s
+pulsetop -no-lhm         # don't read temperatures from LibreHardwareMonitor
+pulsetop -lhm-url http://localhost:8085/data.json
+```
+
+| Key | Action |
+|---|---|
+| `q`, `ctrl+c` | quit |
+| `+` / `-` | refresh faster / slower (250ms, 500ms, 1s, 2s, 5s) |
+| `1` … `5` | toggle the cpu, gpu, mem, net, disks panels |
+| `←` / `→`, `n` | cycle the graphed network adapter |
+| `h`, `?` | help |
+
+The layout adapts to the terminal size (wide, medium and narrow arrangements); hidden panels give
+their space to the others. A truecolor terminal is recommended (Windows Terminal, Herdr).
+
+## Where the numbers come from
+
+| Panel | Source | Notes |
+|---|---|---|
+| CPU | kernel time deltas (`NtQuerySystemInformation` via gopsutil) | same "% Processor Time" counter as Task Manager |
+| GPU | NVIDIA NVML (`nvml.dll`, loaded at runtime, no cgo) | VRAM used excludes driver-reserved memory, like `nvidia-smi`; NVIDIA only for now |
+| Memory | `GlobalMemoryStatusEx`, pagefile counters | |
+| Network | per-adapter byte counters | rates = delta / real elapsed time, decimal units (1 KB/s = 1000 B/s) |
+| Disks | `GetDiskFreeSpaceEx` per volume | unresponsive (e.g. disconnected network) drives are skipped for 60 s |
+| Temperatures | [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) web server | CPU Tctl/Tdie and per-CCD, GPU hot spot |
+
+Every source runs in its own goroutine with a timeout, so a slow sensor never freezes the UI. A source that
+fails shows a short error in the footer and an empty stretch in its graph instead of stale values.
 
 ## CPU temperature on Windows
 
-Windows has no admin-free way to read CPU temperatures. pulsetop reads them from
-[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)'s local web server:
+Windows has no admin-free way to read CPU temperatures. pulsetop reads them from LibreHardwareMonitor's
+local web server:
 
 1. `winget install LibreHardwareMonitor.LibreHardwareMonitor`
 2. Start it once as admin. Under **Options**, enable *Run On Windows Startup*, *Start Minimized* and
    *Minimize To Tray*; under **Options → Remote Web Server**, click *Run* (port 8085).
 
-Everything else works without it.
+Everything else works without it; the CPU panel then shows `temp n/a`.
+
+## Resource use
+
+Measured on a Ryzen 9 5900X / RTX 3070 / Windows 11 at the default 1 s refresh: about **0.13 % CPU**
+(of the whole machine) and about **50 MB** private working set, of which roughly 22 MB is NVIDIA's
+`nvml.dll` and driver libraries. One frame renders in under 1 ms.
+
+## Development
+
+```sh
+go vet ./...
+go test -race ./...
+pulsetop -dump 3   # print 3 rendered frames (120x40) with the real collectors, then exit
+```
+
+Layout: `cmd/pulsetop` (flags, wiring), `internal/metrics` (snapshot types, ring buffer),
+`internal/collect` (collectors and the hub that runs them), `internal/sensors` (LibreHardwareMonitor),
+`internal/ui` (Bubble Tea model, layout, panels), `internal/ui/widgets` (braille graph, gradient meter,
+box, theme). See [PLAN.md](PLAN.md) for the design and what's next (Linux, process list, disk I/O,
+HWiNFO, AMD/Intel GPUs).
