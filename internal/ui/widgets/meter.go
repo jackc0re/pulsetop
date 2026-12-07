@@ -47,22 +47,16 @@ func meter(width int, pct float64, grad []color.Color, th Theme, full, empty str
 		grad = []color.Color{th.Text}
 	}
 	pal := paletteOf(grad)
-	var colors []rgb
-	if pal.hasColor() {
-		// One color per cell, sampled at the cell centre so a bar is symmetric
-		// and never shows the start color twice per stop.
-		colors = make([]rgb, filled)
-		for i := range colors {
-			colors[i], _ = pal.atRGB((float64(i) + 0.5) / float64(width))
-		}
-	}
 
 	var sb strings.Builder
 	sb.Grow(width*20 + 8)
 	st := sgr{sb: &sb}
+	colored := pal.hasColor()
 	for i := 0; i < filled; i++ {
-		if colors != nil {
-			st.setRGB(colors[i])
+		if colored {
+			// Sample at the cell center so the gradient spans the bar symmetrically.
+			c, _ := pal.atRGB((float64(i) + 0.5) / float64(width))
+			st.setRGB(c)
 		}
 		sb.WriteString(full)
 	}

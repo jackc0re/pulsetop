@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"math"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/lucasb-eyer/go-colorful"
 )
 
@@ -16,6 +17,10 @@ import (
 // as the terminal's default color ("no color"); a nil entry in stops means the
 // same and is skipped, and a single stop returns that stop everywhere.
 //
+// When any stop uses the terminal's ANSI palette, the stops are evenly spaced
+// and the nearest one wins, with ties going to the higher stop. The terminal
+// controls those colors, so their RGB values are unavailable for blending.
+//
 // Gradient converts the stops on every call. A widget that colors many cells
 // converts them once instead: see palette.
 func Gradient(stops []color.Color, t float64) color.Color {
@@ -27,8 +32,9 @@ func Gradient(stops []color.Color, t float64) color.Color {
 // render rather than once per cell.
 type palette struct {
 	stops []color.Color // stops without the nil entries
-	rgbs  []rgb         // stops as 8-bit sRGB, for the allocation-free atRGB path
+	rgbs  []rgb         // preconverted truecolor stops for atRGB
 	lab   []lab         // stops converted to CIELAB once
+	step  bool          // select a whole stop when the gradient uses ANSI colors
 }
 
 // lab is a CIE L*a*b* color. Interpolating here and converting back once per
@@ -37,8 +43,7 @@ type palette struct {
 type lab struct{ l, a, b float64 }
 
 // paletteOf prepares stops for repeated lookups. Nil entries are dropped, so a
-// zero Theme or a partly filled gradient simply draws without color. It does
-// not allocate when every stop is set.
+// zero Theme or a partly filled gradient can draw without color.
 func paletteOf(stops []color.Color) palette {
 	n := 0
 	for _, c := range stops {
@@ -62,6 +67,12 @@ func paletteOf(stops []color.Color) palette {
 	if n == 0 {
 		return p
 	}
+	for _, c := range stops {
+		if basic, ok := c.(ansi.BasicColor); ok && basic <= ansi.BrightWhite {
+			p.step = true
+			return p
+		}
+	}
 	p.rgbs = make([]rgb, n)
 	for i, c := range stops {
 		p.rgbs[i] = rgbOf(c)
@@ -84,8 +95,23 @@ func paletteOf(stops []color.Color) palette {
 // hasColor reports whether the gradient has any stop to draw with.
 func (p palette) hasColor() bool { return len(p.stops) > 0 }
 
+// nearestStop is used only for stepped palettes, which always have a stop.
+func (p palette) nearestStop(t float64) int {
+	last := len(p.stops) - 1
+	if math.IsNaN(t) || t <= 0 {
+		return 0
+	}
+	if t >= 1 {
+		return last
+	}
+	return int(t*float64(last) + 0.5)
+}
+
 // at returns the color at t along the gradient. See Gradient.
 func (p palette) at(t float64) color.Color {
+	if p.step {
+		return p.stops[p.nearestStop(t)]
+	}
 	switch len(p.stops) {
 	case 0:
 		return nil
@@ -115,6 +141,9 @@ func (p palette) at(t float64) color.Color {
 // atRGB is at in the allocation-free form widgets use per cell. ok is false when
 // the gradient has no color, in which case nothing should be emitted.
 func (p palette) atRGB(t float64) (c rgb, ok bool) {
+	if p.step {
+		return rgbOf(p.stops[p.nearestStop(t)]), true
+	}
 	switch len(p.rgbs) {
 	case 0:
 		return rgb{}, false

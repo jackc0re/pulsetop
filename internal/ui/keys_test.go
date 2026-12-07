@@ -56,7 +56,7 @@ func TestThemeKeyCyclesAndWraps(t *testing.T) {
 	if m.th.Name != "dusk" {
 		t.Fatalf("initial theme = %q, want dusk", m.th.Name)
 	}
-	for i, name := range []string{"ember", "glacier", "phosphor", "sakura", "paper", "dusk"} {
+	for i, name := range []string{"ember", "glacier", "phosphor", "sakura", "paper", "terminal", "dusk"} {
 		pressKey(m, "t")
 		view := m.View()
 		if m.th.Name != name || len(changes) != i+1 || changes[i] != name {

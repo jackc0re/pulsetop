@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/jackc0re/pulsetop/internal/ui/widgets"
 )
 
@@ -169,6 +170,17 @@ func (m *Model) coreTiles(values []float64, cols, rows int) []string {
 			c := widgets.HeatColor(m.th, value/100)
 			if c == nil {
 				row.WriteString(widgets.Percent(value))
+				continue
+			}
+			if bg, ok := c.(ansi.BasicColor); ok {
+				fg := ansi.Black
+				if bg < ansi.BrightBlack {
+					fg = ansi.BrightWhite
+				}
+				style := ansi.NewStyle().ForegroundColor(fg).BackgroundColor(bg)
+				row.WriteString(style.String())
+				row.WriteString(widgets.Percent(value))
+				row.WriteString(resetStyle)
 				continue
 			}
 			r, g, b, _ := c.RGBA()

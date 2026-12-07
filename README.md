@@ -45,12 +45,14 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o pulsetop.exe ./cmd/pulsetop
 ```sh
 pulsetop                 # 250 ms refresh by default
 pulsetop -refresh 500ms   # 250ms to 5s
-pulsetop --theme paper    # dusk, ember, glacier, phosphor, sakura, paper
+pulsetop --theme paper    # dusk, ember, glacier, phosphor, sakura, paper, terminal
 pulsetop -layout dashboard # focus (default) or dashboard
 pulsetop -term-bg         # keep the terminal's own background instead of the theme's
 pulsetop -no-lhm         # don't read temperatures from LibreHardwareMonitor
 pulsetop -lhm-url http://localhost:8085/data.json
 ```
+
+The `terminal` theme uses your terminal's 16 ANSI colors and keeps its default foreground and background.
 
 | Key | Action |
 |---|---|

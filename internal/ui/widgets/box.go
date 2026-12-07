@@ -46,6 +46,9 @@ func BoxWithInfo(title, info, content string, width, height int, th Theme) strin
 		st.forget() // the previous line may have left a color on
 		st.set(th.Border)
 		sb.WriteString("│")
+		if th.Text == nil {
+			st.reset() // default-foreground content follows the colored border
+		}
 		st.forget() // content may open sequences of its own
 		st.set(th.Text)
 		// Only the visible lines are touched: huge content must not be split
@@ -59,6 +62,9 @@ func BoxWithInfo(title, info, content string, width, height int, th Theme) strin
 		st.forget()
 		st.set(th.Border)
 		sb.WriteString("│")
+		if th.Text == nil {
+			st.reset() // leave the default foreground for adjacent content
+		}
 	}
 
 	sb.WriteByte('\n')

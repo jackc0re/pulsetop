@@ -27,6 +27,7 @@ func TestPreferenceFlagsOverrideConfig(t *testing.T) {
 	}{
 		{"configured values", nil, "paper", 2 * time.Second},
 		{"theme flag", []string{"--theme", "ember"}, "ember", 2 * time.Second},
+		{"terminal theme flag", []string{"--theme", "terminal"}, "terminal", 2 * time.Second},
 		{"refresh flag", []string{"-refresh", "250ms"}, "paper", 250 * time.Millisecond},
 		{"both flags", []string{"--theme=dusk", "-refresh=500ms"}, "dusk", 500 * time.Millisecond},
 	}
@@ -56,7 +57,7 @@ func TestPreferenceFlagsOverrideConfig(t *testing.T) {
 	}
 	_, err := selectedTheme(cfg.Theme)
 	if err == nil || !strings.Contains(err.Error(), `unknown theme "unknown"`) ||
-		!strings.Contains(err.Error(), "dusk, ember, glacier, phosphor, sakura, paper") {
+		!strings.Contains(err.Error(), "dusk, ember, glacier, phosphor, sakura, paper, terminal") {
 		t.Errorf("unknown theme error = %v, want all valid names", err)
 	}
 }
@@ -79,6 +80,14 @@ func TestLoadConfigWarnings(t *testing.T) {
 	cfg.Theme = "dusk"
 	if got := loadConfig(&stderr); got != cfg || !strings.Contains(stderr.String(), "unknown config theme") {
 		t.Fatalf("unknown config theme loaded %+v with warning %q", got, &stderr)
+	}
+	cfg.Theme = "terminal"
+	if err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if got := loadConfig(&stderr); got != cfg || stderr.Len() != 0 {
+		t.Fatalf("terminal config theme loaded %+v with warning %q", got, &stderr)
 	}
 	configDir, err := os.UserConfigDir()
 	if err != nil {

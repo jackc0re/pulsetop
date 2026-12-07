@@ -8,25 +8,19 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/jackc0re/pulsetop/internal/ui/widgets"
 )
 
-// colored wraps s in a truecolor foreground sequence and restores the
+// colored wraps s in a foreground sequence and restores the
 // terminal's default foreground color after it.
 func colored(c color.Color, s string) string {
 	if c == nil || s == "" {
 		return s
 	}
-	r, g, b, _ := c.RGBA()
 	buf := make([]byte, 0, len(s)+24)
-	buf = append(buf, "\x1b[38;2;"...)
-	buf = strconv.AppendUint(buf, uint64(r>>8), 10)
-	buf = append(buf, ';')
-	buf = strconv.AppendUint(buf, uint64(g>>8), 10)
-	buf = append(buf, ';')
-	buf = strconv.AppendUint(buf, uint64(b>>8), 10)
-	buf = append(buf, 'm')
+	buf = widgets.AppendForeground(buf, c)
 	buf = append(buf, s...)
-	buf = append(buf, "\x1b[39m"...)
+	buf = append(buf, resetColor...)
 	return string(buf)
 }
 
@@ -36,11 +30,12 @@ const resetColor = "\x1b[39m"
 // resetStyle restores both default colors when leaving a heat tile.
 const resetStyle = "\x1b[0m"
 
-// activeColor returns the SGR sequence in effect at the end of s, or "" when s
-// ends in the default color. Cutting a rendered row in half drops the sequence
-// that colored the second half, so it has to be written again after the cut.
+// activeColor returns the SGR needed to reopen the color at the end of s.
+// Palette colors track foreground and background separately so bold and
+// channel-specific resets don't hide a color that is still active.
 func activeColor(s string) string {
-	last := ""
+	var last, fg, bg string
+	var bold bool
 	for i := 0; i < len(s); i++ {
 		if s[i] != 0x1b || i+1 >= len(s) || s[i+1] != '[' {
 			continue
@@ -54,16 +49,54 @@ func activeColor(s string) string {
 			break
 		}
 		if s[j] == 'm' {
-			switch seq := s[i : j+1]; seq {
-			case resetColor, "\x1b[m", resetStyle:
-				last = ""
+			params := s[i+2 : j]
+			switch params {
+			case "", "0":
+				last, fg, bg, bold = "", "", "", false
+			case "39":
+				last, fg = "", ""
+			case "49":
+				last, bg = "", ""
+			case "1", "22":
+				bold = params == "1"
+				last = s[i : j+1]
 			default:
-				last = seq
+				last = s[i : j+1]
+				front, back, _ := strings.Cut(params, ";")
+				switch {
+				case basicColorParam(front, 30) && (back == "" || basicColorParam(back, 40)):
+					fg = front
+					if back != "" {
+						bg = back
+					}
+				case basicColorParam(params, 40):
+					bg = params
+				default:
+					fg, bg = "", "" // replay the original truecolor SGR
+				}
 			}
 		}
 		i = j
 	}
-	return last
+	if fg == "" && bg == "" {
+		return last
+	}
+	params := fg
+	if bg != "" {
+		if params != "" {
+			params += ";"
+		}
+		params += bg
+	}
+	if bold {
+		params += ";1"
+	}
+	return "\x1b[" + params + "m"
+}
+
+func basicColorParam(param string, base int) bool {
+	n, err := strconv.Atoi(param)
+	return err == nil && (n >= base && n < base+8 || n >= base+60 && n < base+68)
 }
 
 // width is the number of terminal cells s occupies.

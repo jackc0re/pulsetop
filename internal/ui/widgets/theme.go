@@ -13,6 +13,7 @@ import (
 	"image/color"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Theme is the palette the TUI draws with. The single colors style the frame,
@@ -23,11 +24,11 @@ import (
 // normally written as lipgloss.Color("#rrggbb").
 type Theme struct {
 	Name   string
-	Bg     color.Color // terminal background
+	Bg     color.Color // terminal background; nil inherits the default
 	Dim    color.Color // secondary labels
 	Border color.Color // box frames, separators
 	Title  color.Color // panel titles and primary accent
-	Text   color.Color // ordinary values and labels
+	Text   color.Color // ordinary values and labels; nil inherits the default
 	Muted  color.Color // secondary labels, empty meter / graph cells
 
 	Accent, AccentLow   color.Color // CPU series
@@ -116,20 +117,45 @@ func (p themePalette) theme() Theme {
 	}
 }
 
+const terminalThemeName = "terminal"
+
+func terminalTheme() Theme {
+	return Theme{
+		Name: terminalThemeName,
+		Dim:  ansi.BrightBlack, Border: ansi.BrightBlack, Muted: ansi.BrightBlack,
+		Title:  ansi.BrightBlue,
+		Accent: ansi.BrightBlue, AccentLow: ansi.Blue,
+		Accent2: ansi.BrightGreen, Accent2Low: ansi.Green,
+		Warn: ansi.BrightYellow, Hot: ansi.BrightRed,
+		CPU:     []color.Color{ansi.Blue, ansi.BrightBlue},
+		GPU:     []color.Color{ansi.Green, ansi.BrightGreen},
+		Mem:     []color.Color{ansi.Cyan, ansi.BrightCyan},
+		Disk:    []color.Color{ansi.Cyan, ansi.BrightCyan},
+		VRAM:    []color.Color{ansi.Magenta, ansi.BrightMagenta},
+		NetDown: []color.Color{ansi.Blue, ansi.BrightBlue},
+		NetUp:   []color.Color{ansi.Green, ansi.BrightGreen},
+		Temp:    []color.Color{ansi.BrightGreen, ansi.BrightYellow, ansi.Red},
+	}
+}
+
 // DefaultTheme returns dusk, the palette used when no theme is selected.
 func DefaultTheme() Theme { return themePalettes[0].theme() }
 
 // Themes returns the built-in themes in cycling order, starting with dusk.
 func Themes() []Theme {
-	themes := make([]Theme, len(themePalettes))
+	themes := make([]Theme, len(themePalettes)+1)
 	for i, p := range themePalettes {
 		themes[i] = p.theme()
 	}
+	themes[len(themePalettes)] = terminalTheme()
 	return themes
 }
 
 // ThemeByName returns the built-in theme with the given name.
 func ThemeByName(name string) (Theme, bool) {
+	if name == terminalThemeName {
+		return terminalTheme(), true
+	}
 	for _, p := range themePalettes {
 		if p.name == name {
 			return p.theme(), true

@@ -18,20 +18,52 @@ func ansiWidth(s string) int { return ansi.StringWidth(s) }
 // or a wide character.
 func ansiTruncate(s string, w int) string { return ansi.Truncate(s, w, "") }
 
-// rgb is a 24-bit color. Widgets convert the colors of their cells to this
-// form, so coloring a cell never boxes a color into an interface and allocates.
-type rgb struct{ r, g, b uint8 }
+// rgb holds a 24-bit color or an ANSI palette index. Widgets use it to color
+// cells without boxing colors into interfaces in their hot paths.
+type rgb struct {
+	r, g, b uint8
+	basic   uint8 // ANSI index plus one; zero denotes truecolor
+}
 
-// rgbOf converts any color.Color to its 8-bit sRGB triple.
+// rgbOf preserves basic ANSI colors and converts other colors to 8-bit sRGB.
 func rgbOf(c color.Color) rgb {
+	if basic, ok := c.(ansi.BasicColor); ok && basic <= ansi.BrightWhite {
+		return rgb{basic: uint8(basic) + 1}
+	}
 	r, g, b, _ := c.RGBA()
 	return rgb{r: uint8(r >> 8), g: uint8(g >> 8), b: uint8(b >> 8)}
 }
 
+// AppendForeground appends the SGR sequence for c. A nil color restores the
+// terminal's default foreground.
+func AppendForeground(dst []byte, c color.Color) []byte {
+	if c == nil {
+		return append(dst, resetFG...)
+	}
+	return rgbOf(c).appendForeground(dst)
+}
+
+func (c rgb) appendForeground(dst []byte) []byte {
+	if c.basic != 0 {
+		index := c.basic - 1
+		dst = append(dst, '\x1b', '[')
+		if index < 8 {
+			return append(dst, '3', '0'+index, 'm')
+		}
+		return append(dst, '9', '0'+index-8, 'm')
+	}
+	dst = append(dst, "\x1b[38;2;"...)
+	dst = strconv.AppendUint(dst, uint64(c.r), 10)
+	dst = append(dst, ';')
+	dst = strconv.AppendUint(dst, uint64(c.g), 10)
+	dst = append(dst, ';')
+	dst = strconv.AppendUint(dst, uint64(c.b), 10)
+	return append(dst, 'm')
+}
+
 // sgr writes foreground colors into a widget's strings.Builder and remembers
 // what it wrote, so a run of same-colored cells costs one escape sequence
-// instead of one per cell. Colors are emitted as 24-bit truecolor, which every
-// terminal pulsetop targets supports.
+// instead of one per cell.
 type sgr struct {
 	sb  *strings.Builder
 	buf [20]byte // scratch for the escape sequence, so set never allocates
@@ -55,14 +87,7 @@ func (s *sgr) setRGB(c rgb) {
 	if s.on && s.cur == c {
 		return
 	}
-	seq := append(s.buf[:0], "\x1b[38;2;"...)
-	seq = strconv.AppendUint(seq, uint64(c.r), 10)
-	seq = append(seq, ';')
-	seq = strconv.AppendUint(seq, uint64(c.g), 10)
-	seq = append(seq, ';')
-	seq = strconv.AppendUint(seq, uint64(c.b), 10)
-	seq = append(seq, 'm')
-	s.sb.Write(seq)
+	s.sb.Write(c.appendForeground(s.buf[:0]))
 	s.cur, s.on = c, true
 }
 
