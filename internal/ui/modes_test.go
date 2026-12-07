@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc0re/pulsetop/internal/metrics"
+	"github.com/jackc0re/pulsetop/internal/ui/widgets"
 )
 
 func TestLayoutModesFit(t *testing.T) {
@@ -65,10 +66,10 @@ func TestFocusSectionsGiveSpaceToGraph(t *testing.T) {
 			checkFrame(t, "focus", m.View().Content, 80, h)
 		}
 	}
-	if plan := focusBudget(focusWidth(160, 50), 50, true); plan.digits != 5 || !plan.identity || plan.strip != 3 {
+	if plan := focusBudget(focusWidth(160, 50), 50, true); plan.digits != widgets.BigDigitsRows || !plan.identity || plan.strip != 3 {
 		t.Errorf("large focus layout lost detail: %+v", plan)
 	}
-	if plan := focusBudget(focusWidth(80, 24), 24, true); plan.digits != 3 {
+	if plan := focusBudget(focusWidth(80, 24), 24, true); plan.digits != widgets.BigDigitsCompactRows {
 		t.Errorf("small focus layout should use compact digits: %+v", plan)
 	}
 }

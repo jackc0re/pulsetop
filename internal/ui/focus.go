@@ -26,16 +26,16 @@ type focusRows struct {
 
 // focusBudget reserves four drawable graph rows before assigning optional rows.
 func focusBudget(w, h int, gpu bool) focusRows {
-	b := focusRows{digits: 5, identity: true, strip: 3, info: 2, guides: h >= 15, airy: h >= 36}
+	b := focusRows{digits: widgets.BigDigitsRows, identity: true, strip: 3, info: 2, guides: h >= 15, airy: h >= 36}
 	heroW := w
 	if gpu {
 		heroW = (w - 2) / 2
 	}
 	switch {
-	case heroW < widgets.BigDigitsWidth("100%") || h < 16:
+	case heroW < widgets.BigDigitsCompactWidth("100%") || h < 16:
 		b.digits = 1
-	case h < 28:
-		b.digits = 3
+	case heroW < widgets.BigDigitsWidth("100%") || h < 32:
+		b.digits = widgets.BigDigitsCompactRows
 	}
 	// Header, hero labels, two graph labels, axis, footer.
 	b.graph = h - 6 - b.digits - 1 - (b.strip + 1) - b.info

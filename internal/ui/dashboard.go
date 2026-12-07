@@ -126,14 +126,14 @@ func (m *Model) cpuContent(w, h int) (string, []string) {
 // dashboardReadout uses three digit rows when there is room for the graph and
 // details. The six stats are arranged with three columns next to the readout.
 func dashboardReadout(label string, pct float64, accent color.Color, stats [6]string, w, h int) []string {
-	digitW := widgets.BigDigitsWidth(percent(pct))
+	digitW := widgets.BigDigitsCompactWidth(percent(pct))
 	statW := w - digitW - 2
 	if h < 8 || statW < 24 {
 		fields := []string{label + " " + colored(accent, bold(percent(pct)))}
 		fields = append(fields, stats[:]...)
 		return []string{joinParts(fields...)}
 	}
-	lines := digits(pct, accent, 3)
+	lines := digits(pct, accent, widgets.BigDigitsCompactRows)
 	cols, remainder := statW/3, statW%3
 	for row := range 2 {
 		lines[row] += "  "

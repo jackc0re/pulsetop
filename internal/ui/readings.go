@@ -19,9 +19,9 @@ func bold(s string) string { return "\x1b[1m" + s + "\x1b[22m" }
 func digits(p float64, accent color.Color, rows int) []string {
 	value := percent(p)
 	switch rows {
-	case 5:
+	case widgets.BigDigitsRows:
 		return strings.Split(widgets.BigDigits(value, accent), "\n")
-	case 3:
+	case widgets.BigDigitsCompactRows:
 		return strings.Split(widgets.BigDigitsCompact(value, accent), "\n")
 	default:
 		return []string{colored(accent, bold(value))}

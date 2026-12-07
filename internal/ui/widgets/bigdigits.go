@@ -3,82 +3,141 @@ package widgets
 import (
 	"image/color"
 	"strings"
-	"unicode/utf8"
 )
 
-// Each glyph row has three bits, from left to right.
-var digitRows = [...][5]uint8{
-	{0b111, 0b101, 0b101, 0b101, 0b111}, // 0
-	{0b110, 0b010, 0b010, 0b010, 0b111}, // 1
-	{0b111, 0b001, 0b111, 0b100, 0b111}, // 2
-	{0b111, 0b001, 0b111, 0b001, 0b111}, // 3
-	{0b101, 0b101, 0b111, 0b001, 0b001}, // 4
-	{0b111, 0b100, 0b111, 0b001, 0b111}, // 5
-	{0b111, 0b100, 0b111, 0b101, 0b111}, // 6
-	{0b111, 0b001, 0b001, 0b001, 0b001}, // 7
-	{0b111, 0b101, 0b111, 0b101, 0b111}, // 8
-	{0b111, 0b101, 0b111, 0b001, 0b111}, // 9
+// The big-digit font is 7 pixels tall. Digits are 5 pixels wide so a number
+// does not jitter sideways as its value changes; the period and space are
+// narrower. Each row is a bit mask whose most significant of the glyph's
+// width bits is the leftmost pixel.
+const glyphHeight = 7
+
+type glyph struct {
+	width int
+	rows  [glyphHeight]uint8
 }
 
-func digitGlyph(r rune) [5]uint8 {
+var digitGlyphs = [...]glyph{
+	{5, [7]uint8{0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110}}, // 0
+	{5, [7]uint8{0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110}}, // 1
+	{5, [7]uint8{0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111}}, // 2
+	{5, [7]uint8{0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110}}, // 3
+	{5, [7]uint8{0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010}}, // 4
+	{5, [7]uint8{0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110}}, // 5
+	{5, [7]uint8{0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110}}, // 6
+	{5, [7]uint8{0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000}}, // 7
+	{5, [7]uint8{0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110}}, // 8
+	{5, [7]uint8{0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100}}, // 9
+}
+
+var (
+	percentGlyph = glyph{5, [7]uint8{0b11001, 0b11001, 0b00010, 0b00100, 0b01000, 0b10011, 0b10011}}
+	periodGlyph  = glyph{2, [7]uint8{0, 0, 0, 0, 0, 0b11, 0b11}}
+	spaceGlyph   = glyph{3, [7]uint8{}}
+)
+
+func glyphOf(r rune) glyph {
 	switch {
 	case r >= '0' && r <= '9':
-		return digitRows[r-'0']
+		return digitGlyphs[r-'0']
 	case r == '%':
-		return [5]uint8{0b101, 0b001, 0b010, 0b100, 0b101}
+		return percentGlyph
 	case r == '.':
-		return [5]uint8{0, 0, 0, 0, 0b010}
+		return periodGlyph
 	default:
-		return [5]uint8{}
+		return spaceGlyph
 	}
 }
 
-// BigDigitsWidth returns the cell width of BigDigits and BigDigitsCompact.
-func BigDigitsWidth(s string) int {
-	return max(0, utf8.RuneCountInString(s)*8-2)
+// Row counts of the two big-digit sizes.
+const (
+	BigDigitsRows        = glyphHeight           // BigDigits: one row per pixel row
+	BigDigitsCompactRows = (glyphHeight + 1) / 2 // BigDigitsCompact: two pixel rows per row
+)
+
+// pixelsWide is the font width of s in pixels, with one blank pixel column
+// between glyphs.
+func pixelsWide(s string) int {
+	n, glyphs := 0, 0
+	for _, r := range s {
+		n += glyphOf(r).width
+		glyphs++
+	}
+	if glyphs == 0 {
+		return 0
+	}
+	return n + glyphs - 1
 }
 
-// BigDigits renders digits, percent signs, periods and spaces in a 3×5 font,
-// with two cells per pixel and one blank pixel between glyphs. Unsupported
-// characters occupy a blank glyph. Empty input returns an empty string.
-func BigDigits(s string, c color.Color) string { return bigDigits(s, c, 1) }
+// BigDigitsWidth returns the cell width of BigDigits(s).
+func BigDigitsWidth(s string) int { return 2 * pixelsWide(s) }
 
-// BigDigitsCompact packs pairs of pixel rows into half blocks, producing
-// three rows at the same width as BigDigits.
-func BigDigitsCompact(s string, c color.Color) string { return bigDigits(s, c, 2) }
+// BigDigitsCompactWidth returns the cell width of BigDigitsCompact(s).
+func BigDigitsCompactWidth(s string) int { return pixelsWide(s) }
 
-func bigDigits(s string, c color.Color, rowStep int) string {
+// BigDigits renders digits, percent signs, periods and spaces in a 5×7 pixel
+// font, BigDigitsRows rows tall. A pixel is a full block two cells wide, which
+// is close to square in a typical terminal font. Unsupported characters are
+// drawn as a space. Empty input returns an empty string.
+func BigDigits(s string, c color.Color) string { return bigDigits(s, c, false) }
+
+// BigDigitsCompact renders the same font BigDigitsCompactRows rows tall: each
+// cell holds two pixel rows as half blocks and a pixel is one cell wide, so
+// pixels stay square at half the size of BigDigits.
+func BigDigitsCompact(s string, c color.Color) string { return bigDigits(s, c, true) }
+
+func bigDigits(s string, c color.Color, compact bool) string {
 	if s == "" {
 		return ""
 	}
-	pixels := [...]string{"  ", "▀▀", "▄▄", "██"}
+	step, rows := 1, BigDigitsRows
+	if compact {
+		step, rows = 2, BigDigitsCompactRows
+	}
+	glyphs := make([]glyph, 0, len(s))
+	for _, r := range s {
+		glyphs = append(glyphs, glyphOf(r))
+	}
+
 	var sb strings.Builder
 	st := sgr{sb: &sb}
-	for y := 0; y < 5; y += rowStep {
-		if y > 0 {
+	for row := range rows {
+		if row > 0 {
 			sb.WriteByte('\n')
 		}
-		for i, r := range s {
+		y := row * step
+		for i, g := range glyphs {
 			if i > 0 {
-				sb.WriteString(pixels[0])
+				writePixel(&sb, &st, c, 0, compact)
 			}
-			glyph := digitGlyph(r)
-			top, bottom := glyph[y], glyph[y]
-			if rowStep == 2 {
-				bottom = 0
-				if y+1 < len(glyph) {
-					bottom = glyph[y+1]
-				}
+			top := g.rows[y]
+			var bottom uint8
+			if compact && y+1 < glyphHeight {
+				bottom = g.rows[y+1]
 			}
-			for shift := 2; shift >= 0; shift-- {
-				pixel := (top>>shift)&1 | ((bottom>>shift)&1)<<1
-				if pixel != 0 {
-					st.set(c)
+			for shift := g.width - 1; shift >= 0; shift-- {
+				p := (top>>shift)&1 | ((bottom>>shift)&1)<<1
+				if !compact && p != 0 {
+					p = 3
 				}
-				sb.WriteString(pixels[pixel])
+				writePixel(&sb, &st, c, p, compact)
 			}
 		}
 		st.reset()
 	}
 	return sb.String()
+}
+
+// pixelCells is the cell for pixel value top | bottom<<1. The large size only
+// uses the empty and full entries, each written twice.
+var pixelCells = [...]string{" ", "▀", "▄", "█"}
+
+func writePixel(sb *strings.Builder, st *sgr, c color.Color, p uint8, compact bool) {
+	cell := pixelCells[p]
+	if p != 0 {
+		st.set(c)
+	}
+	sb.WriteString(cell)
+	if !compact {
+		sb.WriteString(cell)
+	}
 }
