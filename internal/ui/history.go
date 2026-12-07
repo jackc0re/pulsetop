@@ -23,16 +23,22 @@ type history struct {
 	capacity int
 	cpu      *metrics.Ring[float64]
 	mem      *metrics.Ring[float64]
-	gpus     map[gpuKey]*metrics.Ring[float64]
+	diskIO   *metrics.Ring[float64]
+	gpus     map[gpuKey]gpuHistory
 	down     map[string]*metrics.Ring[float64]
 	up       map[string]*metrics.Ring[float64]
+}
+
+type gpuHistory struct {
+	util, vram, power, temp *metrics.Ring[float64]
 }
 
 func (h *history) init(capacity int) {
 	h.capacity = max(capacity, minHistory)
 	h.cpu = metrics.NewRing[float64](h.capacity)
 	h.mem = metrics.NewRing[float64](h.capacity)
-	h.gpus = map[gpuKey]*metrics.Ring[float64]{}
+	h.diskIO = metrics.NewRing[float64](h.capacity)
+	h.gpus = map[gpuKey]gpuHistory{}
 	h.down = map[string]*metrics.Ring[float64]{}
 	h.up = map[string]*metrics.Ring[float64]{}
 }
@@ -51,8 +57,12 @@ func (h *history) resize(capacity int) {
 	}
 	h.cpu.Resize(capacity)
 	h.mem.Resize(capacity)
-	for _, r := range h.gpus {
-		r.Resize(capacity)
+	h.diskIO.Resize(capacity)
+	for _, gpu := range h.gpus {
+		gpu.util.Resize(capacity)
+		gpu.vram.Resize(capacity)
+		gpu.power.Resize(capacity)
+		gpu.temp.Resize(capacity)
 	}
 	for _, r := range h.down {
 		r.Resize(capacity)
@@ -71,13 +81,18 @@ func ringFor(m map[string]*metrics.Ring[float64], name string, capacity int) *me
 	return r
 }
 
-func (h *history) gpuRing(key gpuKey) *metrics.Ring[float64] {
-	r, ok := h.gpus[key]
+func (h *history) gpuSeries(key gpuKey) gpuHistory {
+	series, ok := h.gpus[key]
 	if !ok {
-		r = metrics.NewRing[float64](h.capacity)
-		h.gpus[key] = r
+		series = gpuHistory{
+			util:  metrics.NewRing[float64](h.capacity),
+			vram:  metrics.NewRing[float64](h.capacity),
+			power: metrics.NewRing[float64](h.capacity),
+			temp:  metrics.NewRing[float64](h.capacity),
+		}
+		h.gpus[key] = series
 	}
-	return r
+	return series
 }
 
 func (h *history) downRing(name string) *metrics.Ring[float64] {

@@ -86,9 +86,11 @@ func run() error {
 	start := cfg
 	model := ui.NewWithOptions(hub, ui.Options{
 		Theme:              theme,
+		Layout:             cfg.Layout,
+		Version:            version,
 		KeepTerminalColors: cfg.Background == "terminal",
-		OnChange: func(theme string, refresh time.Duration) {
-			cfg.Theme, cfg.Refresh = theme, refresh
+		OnChange: func(theme string, refresh time.Duration, layout string) {
+			cfg.Theme, cfg.Refresh, cfg.Layout = theme, refresh, layout
 		},
 	})
 	if *dump > 0 {
@@ -137,6 +139,13 @@ func loadConfig(stderr io.Writer) config.Config {
 
 func registerPreferences(flags *flag.FlagSet, cfg *config.Config) {
 	flags.StringVar(&cfg.Theme, "theme", cfg.Theme, "color theme: "+themeNames())
+	flags.Func("layout", "screen layout: focus or dashboard (current: "+cfg.Layout+")", func(layout string) error {
+		if layout != "focus" && layout != "dashboard" {
+			return fmt.Errorf("unknown layout %q (valid layouts: focus, dashboard)", layout)
+		}
+		cfg.Layout = layout
+		return nil
+	})
 	flags.DurationVar(&cfg.Refresh, "refresh", cfg.Refresh, "refresh interval, clamped to 250ms-5s")
 	flags.BoolFunc("term-bg", "keep the terminal's own background and text colors instead of the theme's", func(string) error {
 		cfg.Background = "terminal"

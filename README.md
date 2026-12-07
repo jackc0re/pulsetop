@@ -4,7 +4,7 @@ A minimal, fast system monitor for the terminal, in the spirit of btop, built wi
 [Bubble Tea](https://github.com/charmbracelet/bubbletea). No admin rights needed on Windows.
 
 Shows CPU usage (total and per core) and temperatures, GPU usage, temperature, VRAM, power and clocks,
-memory and pagefile, network up/down graphs per adapter, and disk space per volume.
+memory and pagefile, network up/down graphs per adapter, disk space and throughput, and top CPU and GPU processes.
 
 ## Install
 
@@ -22,6 +22,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o pulsetop.exe ./cmd/pulsetop
 pulsetop                 # 250 ms refresh by default
 pulsetop -refresh 500ms   # 250ms to 5s
 pulsetop --theme paper    # dusk, ember, glacier, phosphor, sakura, paper
+pulsetop -layout dashboard # focus (default) or dashboard
 pulsetop -term-bg         # keep the terminal's own background instead of the theme's
 pulsetop -no-lhm         # don't read temperatures from LibreHardwareMonitor
 pulsetop -lhm-url http://localhost:8085/data.json
@@ -30,21 +31,29 @@ pulsetop -lhm-url http://localhost:8085/data.json
 | Key | Action |
 |---|---|
 | `q`, `ctrl+c` | quit |
+| `m` | switch between focus and dashboard |
 | `t` | cycle themes |
 | `+` / `-` | refresh faster / slower (250ms, 500ms, 1s, 2s, 5s) |
-| `1` … `5` | toggle the cpu, gpu, mem, net, disks panels |
+| `1` … `5` | toggle the cpu, gpu, mem, net, disks panels in dashboard |
 | `←` / `→`, `n` | cycle the graphed network adapter |
 | `h`, `?` | help |
 
-Theme and refresh changes made with the keys are saved on exit to
+Layout, theme and refresh changes made with the keys are saved on exit to
 `%APPDATA%\pulsetop\config.toml` on Windows, or `pulsetop/config.toml` under the
 user configuration directory on other systems. Only the settings you changed while running are
 written; comments and other lines in the file are kept. Command-line flags override saved values
 for that run without being saved. Set `background = "terminal"` in the file to make `-term-bg`
 permanent (useful on Windows Terminal before 1.22, which cannot restore its colors on exit).
 
-The layout adapts to the terminal size (wide, medium and narrow arrangements); hidden panels give
-their space to the others. A truecolor terminal is recommended (Windows Terminal, Herdr).
+## Layouts
+
+- **Focus (default)** shows large CPU and GPU percentages above a single mirrored history graph, with
+  busy processes, per-core activity, and a compact memory, disk and network strip below it.
+- **Dashboard** uses framed CPU, GPU, memory, disk and network panels with more detailed readings.
+  Hidden panels give their space to the others. Both layouts adapt to terminal size.
+
+To preview either layout at 120 × 40 cells, run `pulsetop -dump 2 -layout focus` or
+`pulsetop -dump 2 -layout dashboard`. A truecolor terminal is recommended (Windows Terminal, Herdr).
 
 ## Where the numbers come from
 
@@ -69,7 +78,8 @@ local web server:
 2. Start it once as admin. Under **Options**, enable *Run On Windows Startup*, *Start Minimized* and
    *Minimize To Tray*; under **Options → Remote Web Server**, click *Run* (port 8085).
 
-Everything else works without it; the CPU panel then shows `temp n/a`.
+Everything else works without it. Focus omits unavailable temperatures and the dashboard CPU panel
+shows `temp n/a`.
 
 ## Resource use
 
@@ -87,6 +97,6 @@ pulsetop -dump 3   # print 3 rendered frames (120x40) with the real collectors, 
 
 Layout: `cmd/pulsetop` (flags, wiring), `internal/metrics` (snapshot types, ring buffer),
 `internal/collect` (collectors and the hub that runs them), `internal/sensors` (LibreHardwareMonitor),
-`internal/ui` (Bubble Tea model, layout, panels), `internal/ui/widgets` (braille graph, gradient meter,
-box, theme). See [PLAN.md](PLAN.md) for the design and what's next (Linux, process list, disk I/O,
+`internal/ui` (Bubble Tea model, focus and dashboard layouts), `internal/ui/widgets` (braille graph, gradient meter,
+box, theme). See [PLAN.md](PLAN.md) for the design and what's next (Linux,
 HWiNFO, AMD/Intel GPUs).

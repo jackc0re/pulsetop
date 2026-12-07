@@ -44,7 +44,7 @@ func TestThemeKeyCyclesAndWraps(t *testing.T) {
 	src := &fakeSource{snap: testSnapshot(), interval: 250 * time.Millisecond}
 	var changes []string
 	m := NewWithOptions(src, Options{
-		OnChange: func(theme string, refresh time.Duration) {
+		OnChange: func(theme string, refresh time.Duration, layout string) {
 			changes = append(changes, theme)
 			if refresh != src.Interval() {
 				t.Errorf("callback refresh = %v, want %v", refresh, src.Interval())
@@ -65,8 +65,8 @@ func TestThemeKeyCyclesAndWraps(t *testing.T) {
 		if view.BackgroundColor != m.th.Bg || view.ForegroundColor != m.th.Text {
 			t.Errorf("%s view colors = %v, %v", name, view.BackgroundColor, view.ForegroundColor)
 		}
-		if !strings.Contains(ansi.Strip(view.Content), "t theme "+name) {
-			t.Errorf("footer did not show %q after cycling", name)
+		if !strings.Contains(ansi.Strip(view.Content), "theme "+name) {
+			t.Errorf("frame did not show %q after cycling", name)
 		}
 	}
 	if got := m.View().Content; got != first.Content {
@@ -80,7 +80,7 @@ func TestInitialThemeAndRefreshPreference(t *testing.T) {
 	var refreshes []time.Duration
 	m := NewWithOptions(src, Options{
 		Theme: theme,
-		OnChange: func(name string, refresh time.Duration) {
+		OnChange: func(name string, refresh time.Duration, layout string) {
 			if name != "paper" {
 				t.Errorf("callback theme = %q, want paper", name)
 			}
@@ -178,7 +178,7 @@ func TestRefreshKeyResetsTheTick(t *testing.T) {
 }
 
 func TestPanelKeysToggle(t *testing.T) {
-	m, _ := newModelForKeys()
+	m := newDashboardTestModel(testSnapshot(), 120, 40)
 	panels := []Panel{PanelCPU, PanelGPU, PanelMem, PanelNet, PanelDisks}
 	for i, p := range panels {
 		key := p.Key()
@@ -239,12 +239,7 @@ func TestAdapterKeysCycle(t *testing.T) {
 func TestWindowSizeResizesHistory(t *testing.T) {
 	m, _ := newModelForKeys()
 	m.SetSize(200, 60)
-	widest := 0
-	for _, r := range layout(200, 60, m.visible).Panels {
-		if r.W-2 > widest {
-			widest = r.W - 2
-		}
-	}
+	widest := focusWidth(200, 60)
 	if want := 2 * widest; m.hist.cpu.Cap() != want {
 		t.Errorf("ring capacity %d, want 2 x the widest graph %d", m.hist.cpu.Cap(), want)
 	}

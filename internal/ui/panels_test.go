@@ -16,7 +16,7 @@ func plain(s string) string { return ansi.Strip(s) }
 // LibreHardwareMonitor number GPUs independently, so a hot-spot reading is only
 // trusted when there is exactly one card and exactly one reading.
 func TestHotSpotOnlyOnSingleCardMachines(t *testing.T) {
-	single := plain(newTestModel(testSnapshot(), 120, 40).View().Content)
+	single := plain(newDashboardTestModel(testSnapshot(), 120, 40).View().Content)
 	if !strings.Contains(single, "hot 78°") {
 		t.Errorf("a single GPU with one LHM reading lost its hot spot:\n%s", single)
 	}
@@ -25,20 +25,20 @@ func TestHotSpotOnlyOnSingleCardMachines(t *testing.T) {
 	twoCards.GPUs = append(twoCards.GPUs, metrics.GPU{
 		Index: 1, Name: "NVIDIA GeForce RTX 3060", UtilPct: 12, HasTemp: true, TempC: 40,
 	})
-	if got := plain(newTestModel(twoCards, 200, 60).View().Content); strings.Contains(got, "hot ") {
+	if got := plain(newDashboardTestModel(twoCards, 200, 60).View().Content); strings.Contains(got, "hot ") {
 		t.Errorf("two cards must not show a hot spot:\n%s", got)
 	}
 
 	twoReadings := testSnapshot()
 	twoReadings.Temps.GPU = append(twoReadings.Temps.GPU,
 		metrics.TempReading{Label: "Hot Spot", Celsius: 81, Index: 1})
-	if got := plain(newTestModel(twoReadings, 200, 60).View().Content); strings.Contains(got, "hot ") {
+	if got := plain(newDashboardTestModel(twoReadings, 200, 60).View().Content); strings.Contains(got, "hot ") {
 		t.Errorf("two LHM readings must not show a hot spot:\n%s", got)
 	}
 
 	noTemps := testSnapshot()
 	noTemps.Temps = metrics.Temps{Source: "LibreHardwareMonitor"}
-	if got := plain(newTestModel(noTemps, 200, 60).View().Content); strings.Contains(got, "hot ") {
+	if got := plain(newDashboardTestModel(noTemps, 200, 60).View().Content); strings.Contains(got, "hot ") {
 		t.Errorf("an unavailable source must not show a hot spot:\n%s", got)
 	}
 }
@@ -51,7 +51,7 @@ func TestGPUSectionsShareTheRows(t *testing.T) {
 		Index: 1, Name: "NVIDIA GeForce RTX 3060", UtilPct: 12,
 		MemUsed: 1 << 30, MemTotal: 12 << 30, HasTemp: true, TempC: 40,
 	})
-	m := newTestModel(snap, 200, 60)
+	m := newDashboardTestModel(snap, 200, 60)
 
 	cases := []struct {
 		height int
@@ -82,7 +82,7 @@ func TestGPUSectionsShareTheRows(t *testing.T) {
 	}
 
 	// A whole frame with two cards shows both sections.
-	frame := plain(newTestModel(snap, 200, 60).View().Content)
+	frame := plain(newDashboardTestModel(snap, 200, 60).View().Content)
 	for _, name := range []string{"RTX 3070", "RTX 3060"} {
 		if !strings.Contains(frame, name) {
 			t.Errorf("%s missing from the frame", name)
@@ -115,9 +115,9 @@ func TestGraphScalesToTheVisibleWindow(t *testing.T) {
 // first thing to go on a narrow panel, then the file system name, and the meter
 // only after that.
 func TestDiskRowsDropFreeSpaceFirst(t *testing.T) {
-	m := newTestModel(testSnapshot(), 120, 40)
+	m := newDashboardTestModel(testSnapshot(), 120, 40)
 
-	wide := plain(strings.Join(mustLines(m.disksContent(80, 6)), "\n"))
+	wide := plain(strings.Join(m.diskRows(80, 6), "\n"))
 	for _, want := range []string{"NTFS", "used", "free /"} {
 		if !strings.Contains(wide, want) {
 			t.Errorf("wide row misses %q:\n%s", want, wide)
@@ -125,7 +125,7 @@ func TestDiskRowsDropFreeSpaceFirst(t *testing.T) {
 	}
 
 	// Free space needs the most room, so it is the first detail dropped.
-	medium := plain(strings.Join(mustLines(m.disksContent(40, 6)), "\n"))
+	medium := plain(strings.Join(m.diskRows(40, 6), "\n"))
 	if !strings.Contains(medium, "NTFS") || strings.Contains(medium, "free") {
 		t.Errorf("at 40 cells the row should keep the FS name and drop the free space:\n%s", medium)
 	}
@@ -133,7 +133,7 @@ func TestDiskRowsDropFreeSpaceFirst(t *testing.T) {
 		t.Errorf("at 40 cells the used/total sizes should stay:\n%s", medium)
 	}
 
-	narrow := plain(strings.Join(mustLines(m.disksContent(31, 6)), "\n"))
+	narrow := plain(strings.Join(m.diskRows(31, 6), "\n"))
 	if strings.Contains(narrow, "NTFS") || strings.Contains(narrow, "free") {
 		t.Errorf("at 31 cells only the mount point and the sizes fit:\n%s", narrow)
 	}
@@ -142,7 +142,7 @@ func TestDiskRowsDropFreeSpaceFirst(t *testing.T) {
 	}
 
 	// Below the meter's minimum the numbers alone are printed, never nothing.
-	tiny := plain(strings.Join(mustLines(m.disksContent(18, 6)), "\n"))
+	tiny := plain(strings.Join(m.diskRows(18, 6), "\n"))
 	if strings.Contains(tiny, "■") {
 		t.Errorf("at 18 cells there is no room for a meter:\n%s", tiny)
 	}
@@ -150,6 +150,3 @@ func TestDiskRowsDropFreeSpaceFirst(t *testing.T) {
 		t.Errorf("the volume is still named at 18 cells:\n%s", tiny)
 	}
 }
-
-// mustLines is a tiny helper for the content functions' two return values.
-func mustLines(_ string, lines []string) []string { return lines }

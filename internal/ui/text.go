@@ -4,6 +4,8 @@ import (
 	"image/color"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -31,6 +33,9 @@ func colored(c color.Color, s string) string {
 // resetColor restores the terminal's default foreground color.
 const resetColor = "\x1b[39m"
 
+// resetStyle restores both default colors when leaving a heat tile.
+const resetStyle = "\x1b[0m"
+
 // activeColor returns the SGR sequence in effect at the end of s, or "" when s
 // ends in the default color. Cutting a rendered row in half drops the sequence
 // that colored the second half, so it has to be written again after the cut.
@@ -50,7 +55,7 @@ func activeColor(s string) string {
 		}
 		if s[j] == 'm' {
 			switch seq := s[i : j+1]; seq {
-			case resetColor, "\x1b[m", "\x1b[0m":
+			case resetColor, "\x1b[m", resetStyle:
 				last = ""
 			default:
 				last = seq
@@ -69,6 +74,8 @@ func width(s string) int { return ansi.StringWidth(s) }
 // would drop the reset sequence.
 func truncate(s string, w int) string { return ansi.Truncate(s, w, "") }
 
+func ellipsis(s string, w int) string { return ansi.Truncate(s, w, "…") }
+
 // fit truncates s to at most w cells and pads it with spaces to exactly w.
 // Every row of the view goes through fit, so no line can wrap.
 func fit(s string, w int) string {
@@ -86,6 +93,23 @@ func fit(s string, w int) string {
 	return s
 }
 
+func center(s string, w int) string {
+	left := max(0, (w-width(s))/2)
+	return strings.Repeat(" ", left) + fit(s, w-left)
+}
+
+// splitLine places the right label flush to the edge, with a gap if both fit.
+func splitLine(left, right string, w int) string {
+	rw := width(right)
+	if right == "" {
+		return fit(left, w)
+	}
+	if rw >= w {
+		return fit(right, w)
+	}
+	return fit(left, w-rw-1) + " " + right
+}
+
 // blankLines returns n rows of width spaces.
 func blankLines(w, n int) []string {
 	if w <= 0 || n <= 0 {
@@ -100,13 +124,14 @@ func blankLines(w, n int) []string {
 }
 
 // sanitizeText makes text safe for a single line: every control character
-// (newlines, tabs, carriage returns, an embedded ESC) becomes a space, so an
-// error message with a line break cannot break the frame. Existing multibyte
-// UTF-8 is left alone; clean strings are returned without allocating.
+// (newlines, tabs, carriage returns, an embedded ESC, and the C1 controls such
+// as U+009B, which some terminals read as a CSI) and every invalid UTF-8 byte
+// becomes a space, so a process or adapter name cannot break the frame or
+// change its colors. Clean strings are returned without allocating.
 func sanitizeText(s string) string {
 	clean := true
 	for i := 0; i < len(s); i++ {
-		if c := s[i]; c < 0x20 || c == 0x7f {
+		if c := s[i]; c < 0x20 || c >= 0x7f {
 			clean = false
 			break
 		}
@@ -114,13 +139,28 @@ func sanitizeText(s string) string {
 	if clean {
 		return s
 	}
-	out := []byte(s)
-	for i, c := range out {
-		if c < 0x20 || c == 0x7f {
-			out[i] = ' '
+	var out strings.Builder
+	out.Grow(len(s))
+	changed := false
+	for i, r := range s {
+		if unicode.IsControl(r) || r == utf8.RuneError && isInvalidAt(s, i) {
+			out.WriteByte(' ')
+			changed = true
+			continue
 		}
+		out.WriteRune(r)
 	}
-	return string(out)
+	if !changed {
+		return s
+	}
+	return out.String()
+}
+
+// isInvalidAt reports whether the RuneError decoded at s[i] comes from an
+// invalid byte rather than a literal U+FFFD in the text.
+func isInvalidAt(s string, i int) bool {
+	_, size := utf8.DecodeRuneInString(s[i:])
+	return size == 1
 }
 
 // padRight pads s with spaces to w cells (plain text only, no escapes).
