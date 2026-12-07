@@ -4,6 +4,8 @@ import (
 	"image/color"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -122,13 +124,14 @@ func blankLines(w, n int) []string {
 }
 
 // sanitizeText makes text safe for a single line: every control character
-// (newlines, tabs, carriage returns, an embedded ESC) becomes a space, so an
-// error message with a line break cannot break the frame. Existing multibyte
-// UTF-8 is left alone; clean strings are returned without allocating.
+// (newlines, tabs, carriage returns, an embedded ESC, and the C1 controls such
+// as U+009B, which some terminals read as a CSI) and every invalid UTF-8 byte
+// becomes a space, so a process or adapter name cannot break the frame or
+// change its colors. Clean strings are returned without allocating.
 func sanitizeText(s string) string {
 	clean := true
 	for i := 0; i < len(s); i++ {
-		if c := s[i]; c < 0x20 || c == 0x7f {
+		if c := s[i]; c < 0x20 || c >= 0x7f {
 			clean = false
 			break
 		}
@@ -136,13 +139,28 @@ func sanitizeText(s string) string {
 	if clean {
 		return s
 	}
-	out := []byte(s)
-	for i, c := range out {
-		if c < 0x20 || c == 0x7f {
-			out[i] = ' '
+	var out strings.Builder
+	out.Grow(len(s))
+	changed := false
+	for i, r := range s {
+		if unicode.IsControl(r) || r == utf8.RuneError && isInvalidAt(s, i) {
+			out.WriteByte(' ')
+			changed = true
+			continue
 		}
+		out.WriteRune(r)
 	}
-	return string(out)
+	if !changed {
+		return s
+	}
+	return out.String()
+}
+
+// isInvalidAt reports whether the RuneError decoded at s[i] comes from an
+// invalid byte rather than a literal U+FFFD in the text.
+func isInvalidAt(s string, i int) bool {
+	_, size := utf8.DecodeRuneInString(s[i:])
+	return size == 1
 }
 
 // padRight pads s with spaces to w cells (plain text only, no escapes).
