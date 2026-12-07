@@ -3,6 +3,7 @@ package sensors
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -24,13 +25,33 @@ const DefaultLHMURL = "http://localhost:8085/data.json"
 // A real capture is ~105 KB; the limit only guards against a runaway body.
 const lhmBodyLimit = 4 << 20
 
+// lhmDrainLimit caps the leftover-body drain that lets the keep-alive
+// connection go back to the pool. The JSON decoder stops at the closing brace,
+// so usually only a few bytes are left.
+const lhmDrainLimit = 64 << 10
+
 // lhmTypeTemperature is the LHM sensor Type of temperature readings.
 const lhmTypeTemperature = "Temperature"
+
+// Fixed LHM sensor numbers pulsetop keys on. Users can rename sensors in LHM's
+// UI, so the SensorId is the reliable selector and the display text is only the
+// fallback (and the selector for readings whose sensor number shifts around,
+// like the AMD CCDs).
+const (
+	// amdTctlSensorNumber is /amdcpu/N/temperature/2, "Core (Tctl/Tdie)".
+	amdTctlSensorNumber = 2
+	// nvidiaHotSpotSensorNumber is /gpu-nvidia/N/temperature/2, "GPU Hot Spot".
+	nvidiaHotSpotSensorNumber = 2
+)
 
 // defaultLHMTimeout is used when NewLHM gets a non-positive timeout. A warm
 // read of data.json takes ~5 ms on the target machine, but the first read
 // after idle took ~225 ms (see PLAN.md).
 const defaultLHMTimeout = time.Second
+
+// errNotLHMTree reports a valid JSON response that isn't an LHM sensor tree
+// (no SensorId anywhere), e.g. some other service answering on the port.
+var errNotLHMTree = errors.New("librehardwaremonitor: not a LibreHardwareMonitor sensor tree")
 
 // LHM reads temperatures from LibreHardwareMonitor's local web server.
 // The http.Client is created once and reused, so the keep-alive connection to
@@ -72,8 +93,9 @@ func (l *LHM) Name() string { return "LibreHardwareMonitor" }
 
 // Read fetches data.json and extracts the CPU and GPU temperatures. It
 // honours ctx (deadline/cancel) as well as the client timeout, and returns an
-// error when the server is unreachable, answers non-200 or sends something
-// that isn't an LHM sensor tree.
+// error when the server is unreachable, answers non-200, sends something that
+// isn't an LHM sensor tree, or when ctx is cancelled before the result is
+// returned.
 func (l *LHM) Read(ctx context.Context) (metrics.Temps, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.url, nil)
 	if err != nil {
@@ -88,27 +110,42 @@ func (l *LHM) Read(ctx context.Context) (metrics.Temps, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		// Drain a little so the connection can go back to the pool.
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
+		// Bounded drain so the connection can go back to the pool.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, lhmDrainLimit))
 		return metrics.Temps{}, fmt.Errorf("librehardwaremonitor: unexpected status %s", resp.Status)
 	}
 
 	temps, err := parseLHM(io.LimitReader(resp.Body, lhmBodyLimit))
+	// Drain what the decoder left behind (also on decode errors) so the
+	// keep-alive connection is reused instead of dropped.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, lhmDrainLimit))
 	if err != nil {
 		return metrics.Temps{}, err
+	}
+	// A cancelled read must not look like a fresh one to the caller.
+	if err := ctx.Err(); err != nil {
+		return metrics.Temps{}, fmt.Errorf("librehardwaremonitor: %w", err)
 	}
 	return temps, nil
 }
 
 // lhmNode is the subset of an LHM sensor-tree node pulsetop needs. LHM sends
-// more fields (id, Min, Max, ImageURL, RawValue, ...); the JSON decoder skips
-// them, which keeps the ~105 KB decode cheap.
+// more fields (id, Min, Max, ImageURL, ...); the JSON decoder skips them, which
+// keeps the ~105 KB decode cheap.
 type lhmNode struct {
 	Text     string    `json:"Text"`
 	Value    string    `json:"Value"`
+	RawValue string    `json:"RawValue"`
 	SensorID string    `json:"SensorId"`
 	Type     string    `json:"Type"`
 	Children []lhmNode `json:"Children"`
+}
+
+// lhmID is a parsed LHM SensorId such as "/amdcpu/0/temperature/2".
+type lhmID struct {
+	class  string // hardware class: "amdcpu", "intelcpu", "gpu-nvidia", ...
+	index  int    // device index N from /class/N/
+	number int    // last component (sensor number), -1 when absent or not numeric
 }
 
 // lhmCPUKind classifies a CPU temperature sensor by its display text.
@@ -139,7 +176,8 @@ type lhmCPUSensor struct {
 
 // parseLHM decodes an LHM data.json sensor tree and picks the readings
 // pulsetop shows. Valid JSON without any CPU temperature yields
-// Available: true and an empty CPU list.
+// Available: true and an empty CPU list; valid JSON without a single SensorId
+// is rejected with errNotLHMTree.
 func parseLHM(r io.Reader) (metrics.Temps, error) {
 	var root lhmNode
 	if err := json.NewDecoder(r).Decode(&root); err != nil {
@@ -147,21 +185,28 @@ func parseLHM(r io.Reader) (metrics.Temps, error) {
 	}
 
 	var (
-		cpu   []lhmCPUSensor
-		gpu   []metrics.TempReading
-		order int
+		cpu     []lhmCPUSensor
+		gpu     []metrics.TempReading
+		order   int
+		sensors int // sensor nodes seen, i.e. nodes carrying a SensorId
 	)
 	var visit func(n *lhmNode)
 	visit = func(n *lhmNode) {
+		if n.SensorID != "" {
+			sensors++
+		}
 		if n.Type == lhmTypeTemperature {
-			if celsius, ok := parseCelsius(n.Value); ok {
-				if class, index, ok := splitSensorID(n.SensorID); ok {
-					switch class {
+			if celsius, ok := lhmCelsius(n); ok {
+				if id, ok := splitSensorID(n.SensorID); ok {
+					switch id.class {
 					case "amdcpu", "intelcpu":
 						order++
-						cpu = append(cpu, newCPUSensor(class, index, n, celsius, order))
-					case "gpu-nvidia", "gpu-amd", "gpu-intel":
-						if hot, ok := hotSpotReading(index, n.Text, celsius); ok {
+						cpu = append(cpu, newCPUSensor(id, n, celsius, order))
+					case "gpu-nvidia":
+						// NVIDIA only: the GPU panel is NVML-only, so
+						// another vendor's hot spot at the same index would
+						// be attached to the wrong card.
+						if hot, ok := hotSpotReading(id, n.Text, celsius); ok {
 							gpu = append(gpu, hot)
 						}
 					}
@@ -174,6 +219,10 @@ func parseLHM(r io.Reader) (metrics.Temps, error) {
 	}
 	visit(&root)
 
+	if sensors == 0 {
+		return metrics.Temps{}, errNotLHMTree
+	}
+
 	sort.SliceStable(gpu, func(i, j int) bool { return gpu[i].Index < gpu[j].Index })
 
 	return metrics.Temps{
@@ -184,38 +233,46 @@ func parseLHM(r io.Reader) (metrics.Temps, error) {
 }
 
 // splitSensorID splits an LHM SensorId such as "/amdcpu/0/temperature/2" into
-// its hardware class ("amdcpu") and device index (0).
-func splitSensorID(id string) (class string, index int, ok bool) {
+// its hardware class ("amdcpu"), device index (0) and sensor number (2).
+func splitSensorID(id string) (lhmID, bool) {
 	if id == "" {
-		return "", 0, false
+		return lhmID{}, false
 	}
 	parts := strings.Split(strings.TrimPrefix(id, "/"), "/")
 	if len(parts) < 3 {
-		return "", 0, false
+		return lhmID{}, false
 	}
 	index, err := strconv.Atoi(parts[1])
 	if err != nil {
-		return "", 0, false
+		return lhmID{}, false
 	}
-	return parts[0], index, true
+	number := -1
+	if n, err := strconv.Atoi(parts[len(parts)-1]); err == nil {
+		number = n
+	}
+	return lhmID{class: parts[0], index: index, number: number}, true
 }
 
-// newCPUSensor classifies a CPU temperature sensor by its vendor class and
-// display text.
-func newCPUSensor(class string, index int, n *lhmNode, celsius float64, order int) lhmCPUSensor {
+// newCPUSensor classifies a CPU temperature sensor by its SensorId and, as a
+// fallback, its display text (users can rename sensors in LHM).
+func newCPUSensor(id lhmID, n *lhmNode, celsius float64, order int) lhmCPUSensor {
 	s := lhmCPUSensor{
 		id:      n.SensorID,
-		index:   index,
+		index:   id.index,
 		kind:    cpuOther,
 		label:   n.Text,
 		text:    n.Text,
 		celsius: celsius,
 		order:   order,
 	}
-	switch class {
+	switch id.class {
 	case "amdcpu":
 		switch {
-		case n.Text == "Core (Tctl/Tdie)":
+		case n.Text == "Core (Tctl/Tdie)", id.number == amdTctlSensorNumber:
+			// The Tctl/Tdie sensor always sits at /amdcpu/N/temperature/2,
+			// so a renamed sensor is still the headline reading. The CCDs
+			// are text-matched only: their sensor numbers shift with the
+			// CCD count.
 			s.kind, s.label = cpuMain, "Tctl"
 		default:
 			if ccd, ok := ccdNumber(n.Text); ok {
@@ -257,12 +314,14 @@ func ccdNumber(text string) (int, bool) {
 	return ccd, true
 }
 
-// hotSpotReading recognises the GPU hot-spot sensor NVML doesn't expose.
-func hotSpotReading(index int, text string, celsius float64) (metrics.TempReading, bool) {
-	if text != "GPU Hot Spot" {
+// hotSpotReading recognises the GPU hot-spot sensor NVML doesn't expose, by
+// SensorId (/gpu-nvidia/N/temperature/2) or by its LHM text (in case the
+// sensor numbering changes).
+func hotSpotReading(id lhmID, text string, celsius float64) (metrics.TempReading, bool) {
+	if text != "GPU Hot Spot" && id.number != nvidiaHotSpotSensorNumber {
 		return metrics.TempReading{}, false
 	}
-	return metrics.TempReading{Label: "Hot Spot", Celsius: celsius, Index: index}, true
+	return metrics.TempReading{Label: "Hot Spot", Celsius: celsius, Index: id.index}, true
 }
 
 // cpuReadings orders the CPU temperatures for the UI: the main reading first
@@ -325,9 +384,23 @@ func cpuReadings(sensors []lhmCPUSensor) []metrics.TempReading {
 	return out
 }
 
+// lhmCelsius returns a sensor's temperature in Celsius. RawValue is the value
+// in LHM's base unit (Celsius for temperatures) and Value is formatted in the
+// user's display unit, which is Fahrenheit when LHM is set to it; prefer the
+// raw value and fall back to the display value. Either string is converted
+// when its unit says Fahrenheit, so a tree without RawValue still works.
+func lhmCelsius(n *lhmNode) (float64, bool) {
+	if celsius, ok := parseCelsius(n.RawValue); ok {
+		return celsius, true
+	}
+	return parseCelsius(n.Value)
+}
+
 // parseCelsius reads the leading number of an LHM value such as "64.8 °C" and
-// ignores the unit. Some locales use "," as the decimal separator, so
-// "64,8 °C" parses too. Values without a leading number ("n/a") fail.
+// returns it in Celsius. Some locales use "," as the decimal separator, so
+// "64,8 °C" parses too, and a Fahrenheit value ("149.0 °F", LHM's display unit
+// when the user picked it) is converted. Values without a leading number
+// ("n/a") fail.
 func parseCelsius(s string) (float64, bool) {
 	i := 0
 	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
@@ -358,9 +431,19 @@ func parseCelsius(s string) (float64, bool) {
 	if sep >= 0 {
 		num = s[start:sep] + "." + s[sep+1:i]
 	}
-	celsius, err := strconv.ParseFloat(num, 64)
+	value, err := strconv.ParseFloat(num, 64)
 	if err != nil {
 		return 0, false
 	}
-	return celsius, true
+	if isFahrenheit(s[i:]) {
+		value = (value - 32) * 5 / 9
+	}
+	return value, true
+}
+
+// isFahrenheit reports whether the unit part of an LHM value is Fahrenheit.
+// LHM writes "°F" but some locales/layouts may drop the degree sign.
+func isFahrenheit(unit string) bool {
+	unit = strings.TrimSpace(unit)
+	return strings.Contains(unit, "°F") || strings.HasSuffix(unit, "F")
 }

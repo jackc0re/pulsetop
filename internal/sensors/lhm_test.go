@@ -2,11 +2,15 @@ package sensors
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -142,6 +146,23 @@ func TestLHMInlineTrees(t *testing.T) {
 			},
 		},
 		{
+			name: "renamed amd tctl is found by sensor id",
+			body: lhmTree(
+				`{"Text":"CPU Temp","Value":"64.8 °C","SensorId":"/amdcpu/0/temperature/2","Type":"Temperature"}`),
+			wantCPU: []metrics.TempReading{
+				{Label: "Tctl", Celsius: 64.8, Index: 0},
+			},
+		},
+		{
+			name: "renamed ccd text is not matched, renamed tctl still is",
+			body: lhmTree(
+				`{"Text":"My CCD","Value":"56.0 °C","SensorId":"/amdcpu/0/temperature/4","Type":"Temperature"},` +
+					`{"Text":"CPU Temp","Value":"64.8 °C","SensorId":"/amdcpu/0/temperature/2","Type":"Temperature"}`),
+			wantCPU: []metrics.TempReading{
+				{Label: "Tctl", Celsius: 64.8, Index: 0},
+			},
+		},
+		{
 			name: "unparseable and non-temperature sensors are skipped",
 			body: lhmTree(
 				`{"Text":"Core (Tctl/Tdie)","Value":"n/a","SensorId":"/amdcpu/0/temperature/2","Type":"Temperature"},` +
@@ -156,6 +177,30 @@ func TestLHMInlineTrees(t *testing.T) {
 			},
 		},
 		{
+			name: "fahrenheit display value prefers the raw celsius value",
+			body: lhmTree(
+				`{"Text":"Core (Tctl/Tdie)","Value":"149.0 °F","RawValue":"65.0 °C","SensorId":"/amdcpu/0/temperature/2","Type":"Temperature"}`),
+			wantCPU: []metrics.TempReading{
+				{Label: "Tctl", Celsius: 65, Index: 0},
+			},
+		},
+		{
+			name: "fahrenheit display value without raw value is converted",
+			body: lhmTree(
+				`{"Text":"Core (Tctl/Tdie)","Value":"149.0 °F","SensorId":"/amdcpu/0/temperature/2","Type":"Temperature"}`),
+			wantCPU: []metrics.TempReading{
+				{Label: "Tctl", Celsius: 65, Index: 0},
+			},
+		},
+		{
+			name: "fahrenheit raw value is converted too",
+			body: lhmTree(
+				`{"Text":"Core (Tctl/Tdie)","Value":"65.0 °C","RawValue":"149.0 °F","SensorId":"/amdcpu/0/temperature/2","Type":"Temperature"}`),
+			wantCPU: []metrics.TempReading{
+				{Label: "Tctl", Celsius: 65, Index: 0},
+			},
+		},
+		{
 			name: "gpu hot spot only, core temp ignored",
 			body: lhmTree(
 				`{"Text":"GPU Core","Value":"54.0 °C","SensorId":"/gpu-nvidia/0/temperature/0","Type":"Temperature"},` +
@@ -165,14 +210,19 @@ func TestLHMInlineTrees(t *testing.T) {
 			},
 		},
 		{
-			name: "amd and intel gpu hot spots",
+			name: "renamed nvidia hot spot is found by sensor id",
+			body: lhmTree(
+				`{"Text":"Junction","Value":"54.0 °C","SensorId":"/gpu-nvidia/0/temperature/0","Type":"Temperature"},` +
+					`{"Text":"Junction","Value":"64.8 °C","SensorId":"/gpu-nvidia/0/temperature/2","Type":"Temperature"}`),
+			wantGPU: []metrics.TempReading{
+				{Label: "Hot Spot", Celsius: 64.8, Index: 0},
+			},
+		},
+		{
+			name: "amd and intel gpu hot spots are ignored",
 			body: lhmTree(
 				`{"Text":"GPU Hot Spot","Value":"71,5 °C","SensorId":"/gpu-amd/1/temperature/3","Type":"Temperature"},` +
 					`{"Text":"GPU Hot Spot","Value":"62.0 °C","SensorId":"/gpu-intel/0/temperature/3","Type":"Temperature"}`),
-			wantGPU: []metrics.TempReading{
-				{Label: "Hot Spot", Celsius: 62.0, Index: 0},
-				{Label: "Hot Spot", Celsius: 71.5, Index: 1},
-			},
 		},
 		{
 			name: "valid json without cpu temperature is still available",
@@ -216,6 +266,19 @@ func TestLHMNoMainReadingFallsBack(t *testing.T) {
 	}
 }
 
+func TestLHMRejectsNonSensorTree(t *testing.T) {
+	for _, body := range []string{`{"status":"ok"}`, `{}`, `null`} {
+		temps, err := readTemps(t, newLHMServer(t, body))
+		if err == nil {
+			t.Errorf("body %q: Read returned %+v, want an error", body, temps)
+			continue
+		}
+		if !errors.Is(err, errNotLHMTree) {
+			t.Errorf("body %q: error = %v, want errNotLHMTree", body, err)
+		}
+	}
+}
+
 func TestLHMStatusError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
@@ -229,10 +292,14 @@ func TestLHMStatusError(t *testing.T) {
 }
 
 func TestLHMInvalidJSON(t *testing.T) {
-	_, err := readTemps(t, newLHMServer(t, "<html>not json</html>"))
+	temps, err := readTemps(t, newLHMServer(t, "<html>not json</html>"))
 	if err == nil {
 		t.Fatal("Read: got nil error for an invalid body")
 	}
+	if errors.Is(err, errNotLHMTree) {
+		t.Fatalf("Read error = %v, want a decode error", err)
+	}
+	_ = temps
 }
 
 func TestLHMHonoursContextDeadline(t *testing.T) {
@@ -313,6 +380,12 @@ func TestParseCelsius(t *testing.T) {
 		{"-12.5 °C", -12.5, true},
 		{",5 °C", 0.5, true},
 		{"64.8", 64.8, true},
+		// LHM's Fahrenheit display unit.
+		{"149.0 °F", 65, true},
+		{"149,0 °F", 65, true},
+		{"32.0 °F", 0, true},
+		{"212.0 °F", 100, true},
+		{"149.0 F", 65, true},
 		{"n/a", 0, false},
 		{"", 0, false},
 		{" °C", 0, false},
@@ -349,13 +422,36 @@ func TestCCDNumber(t *testing.T) {
 	}
 }
 
+// connRecorder collects the client address of each request a test server sees.
+type connRecorder struct {
+	mu    sync.Mutex
+	conns []string
+}
+
+func (r *connRecorder) record(addr string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.conns = append(r.conns, addr)
+}
+
+func (r *connRecorder) all() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.conns...)
+}
+
 // TestLHMClientReused checks that consecutive reads share one client (and
-// therefore one keep-alive connection) instead of dialling every time.
+// therefore one keep-alive connection) instead of dialling every time. The body
+// carries trailing bytes past the JSON value, which only works when Read drains
+// the rest of the body before closing it.
 func TestLHMClientReused(t *testing.T) {
-	var conns []string
+	body := lhmTree(`{"Text":"Core (Tctl/Tdie)","Value":"64.8 °C","SensorId":"/amdcpu/0/temperature/2","Type":"Temperature"}`) +
+		strings.Repeat(" ", 16<<10)
+
+	var rec connRecorder
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conns = append(conns, r.RemoteAddr)
-		_, _ = w.Write([]byte(lhmTree(`{"Text":"Core (Tctl/Tdie)","Value":"64.8 °C","SensorId":"/amdcpu/0/temperature/2","Type":"Temperature"}`)))
+		rec.record(r.RemoteAddr)
+		_, _ = w.Write([]byte(body))
 	}))
 	defer srv.Close()
 
@@ -365,9 +461,57 @@ func TestLHMClientReused(t *testing.T) {
 			t.Fatalf("read %d: %v", i, err)
 		}
 	}
+	conns := rec.all()
+	if len(conns) != 3 {
+		t.Fatalf("requests = %d, want 3", len(conns))
+	}
 	for _, addr := range conns[1:] {
 		if addr != conns[0] {
 			t.Fatalf("connections = %v, want one reused connection", conns)
 		}
+	}
+}
+
+// roundTripFunc adapts a function to http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// cancelAtEOF cancels a context once the reader is exhausted, i.e. after the
+// whole sensor tree has been delivered but before Read returned.
+type cancelAtEOF struct {
+	r      io.Reader
+	cancel context.CancelFunc
+}
+
+func (b *cancelAtEOF) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil {
+		b.cancel()
+	}
+	return n, err
+}
+
+func TestLHMReadReturnsContextError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	l := NewLHM("http://127.0.0.1:1/data.json", time.Second)
+	body := lhmTree(`{"Text":"Core (Tctl/Tdie)","Value":"64.8 °C","SensorId":"/amdcpu/0/temperature/2","Type":"Temperature"}`)
+	l.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     make(http.Header),
+			Body:       io.NopCloser(&cancelAtEOF{r: strings.NewReader(body), cancel: cancel}),
+		}, nil
+	})
+
+	temps, err := l.Read(ctx)
+	if err == nil {
+		t.Fatalf("Read: got %+v and nil error after ctx cancellation", temps)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Read error = %v, want context.Canceled", err)
 	}
 }
