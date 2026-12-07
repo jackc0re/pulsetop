@@ -138,3 +138,71 @@ func TestDefaultTheme(t *testing.T) {
 		}
 	}
 }
+
+// TestHumanBytesCarriesOver checks that the unit is chosen after rounding: a
+// value that rounds up into the next unit must not print as "1024K".
+func TestHumanBytesCarriesOver(t *testing.T) {
+	cases := []struct {
+		in   uint64
+		want string
+	}{
+		{1048525, "1.0M"},    // 1023.95 KiB
+		{1048575, "1.0M"},    // 1023.999 KiB
+		{1073741823, "1.0G"}, // 1023.999 MiB
+		{1073741824, "1.0G"},
+		{1048575 * 1024, "1.0G"},
+	}
+	for _, c := range cases {
+		if got := HumanBytes(c.in); got != c.want {
+			t.Errorf("HumanBytes(%d) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// TestHumanRateCarriesOver is the same for rates, where the smallest unit is
+// "B/s" and a value below 1024 is printed without decimals.
+func TestHumanRateCarriesOver(t *testing.T) {
+	cases := []struct {
+		in   float64
+		want string
+	}{
+		{1023.4, "1023 B/s"},
+		{1023.5, "1.0 KB/s"},
+		{1048525, "1.0 MB/s"},
+		{1048575, "1.0 MB/s"},
+		{1073741823.5, "1.0 GB/s"},
+	}
+	for _, c := range cases {
+		if got := HumanRate(c.in); got != c.want {
+			t.Errorf("HumanRate(%v) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// TestHumanFormatAbsurdInput keeps the output short and finite for values no
+// terminal should ever have to spell out.
+func TestHumanFormatAbsurdInput(t *testing.T) {
+	for _, v := range []float64{math.MaxFloat64, math.Inf(1), 1e300, 1e40} {
+		got := HumanRate(v)
+		if got != ">999 EB/s" {
+			t.Errorf("HumanRate(%v) = %q, want %q", v, got, ">999 EB/s")
+		}
+		if len(got) > 10 {
+			t.Errorf("HumanRate(%v) = %q is %d chars, want at most 10", v, got, len(got))
+		}
+	}
+	for _, v := range []float64{math.Inf(-1), math.NaN(), -1, 0} {
+		if got := HumanRate(v); got != "0 B/s" {
+			t.Errorf("HumanRate(%v) = %q, want %q", v, got, "0 B/s")
+		}
+	}
+	// uint64 cannot leave the exa range, but it must still stay within budget.
+	if got := HumanBytes(math.MaxUint64); got != "16.0E" {
+		t.Errorf("HumanBytes(MaxUint64) = %q, want %q", got, "16.0E")
+	}
+	for _, pct := range []float64{0, 42, 100} {
+		if got := Percent(pct); len(got) != 4 {
+			t.Errorf("Percent(%v) = %q, want 4 chars", pct, got)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package widgets
 import (
 	"image/color"
 	"math"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -328,5 +329,183 @@ func TestBoxStyledContentKeepsWidth(t *testing.T) {
 	}
 	if !strings.HasSuffix(ansi.Strip(out), "╯") {
 		t.Errorf("box does not end with its bottom corner: %q", ansi.Strip(out))
+	}
+}
+
+// TestNilColorsDrawNothing covers fix 1: a nil color is "no color", never a
+// panic and never an escape sequence. A zero Theme is the easy way to hit every
+// nil at once.
+func TestNilColorsDrawNothing(t *testing.T) {
+	var zero Theme
+	th := DefaultTheme()
+	cases := map[string]string{
+		"meter-empty-theme":  Meter(1, 0, nil, zero),
+		"meter-half":         Meter(4, 50, nil, zero),
+		"meter-nil-stops":    Meter(4, 50, []color.Color{nil, nil}, zero),
+		"meter-theme-only":   Meter(4, 50, nil, zero),
+		"graph-empty-theme":  Graph(nil, 2, 1, 0, zero.CPU),
+		"graph-nil-grad":     Graph([]float64{1, 2}, 2, 2, 0, nil),
+		"graphinverted-nil":  GraphInverted([]float64{1, 2}, 2, 2, 0, nil),
+		"graph-nil-stop":     Graph([]float64{1, 2}, 2, 2, 0, []color.Color{nil}),
+		"box-empty-theme":    Box("t", "c", 6, 3, zero),
+		"boxinfo-empty":      BoxWithInfo("t", "i", "c", 10, 3, zero),
+		"box-nil-title-info": BoxWithInfo("", "", "", 8, 3, zero),
+	}
+	for name, out := range cases {
+		if strings.Contains(out, "\x1b") {
+			t.Errorf("%s emitted ANSI with a nil color: %q", name, out)
+		}
+	}
+	// Colors that are set must still be emitted (the guard is not too broad).
+	if out := Meter(4, 100, th.CPU, th); !strings.Contains(out, "\x1b[38;2;") {
+		t.Errorf("meter lost its colors: %q", out)
+	}
+}
+
+// TestGraphWithoutGradientHasNoColor covers fix 2: an empty gradient used to
+// paint the rows black, which is a color. It must draw the dots only.
+func TestGraphWithoutGradientHasNoColor(t *testing.T) {
+	values := []float64{1, 5, 9, 3}
+	for _, grad := range [][]color.Color{nil, {}, {nil, nil}} {
+		for name, out := range map[string]string{
+			"Graph":         Graph(values, 4, 2, 10, grad),
+			"GraphInverted": GraphInverted(values, 4, 2, 10, grad),
+		} {
+			if strings.Contains(out, "\x1b") {
+				t.Errorf("%s with grad %v emitted ANSI: %q", name, grad, out)
+			}
+			checkWidth(t, name, out, 4, 2)
+			if ansi.Strip(out) == strings.Repeat(brailleBlank, 4)+"\n"+strings.Repeat(brailleBlank, 4) {
+				t.Errorf("%s with grad %v drew nothing", name, grad)
+			}
+		}
+	}
+}
+
+// TestBoxSanitizesControlCharacters covers fix 3: line breaks, tabs and other
+// control characters must not break the frame.
+func TestBoxSanitizesControlCharacters(t *testing.T) {
+	th := DefaultTheme()
+	out := Box("a\nb", "x\ty\r\nz\x00q", 12, 4, th)
+	plain := ansi.Strip(out)
+	lines := strings.Split(plain, "\n")
+	if len(lines) != 4 {
+		t.Fatalf("box has %d lines, want 4: %q", len(lines), plain)
+	}
+	if want := "╭─ a b " + strings.Repeat("─", 4) + "╮"; lines[0] != want {
+		t.Errorf("top border = %q, want %q", lines[0], want)
+	}
+	if want := "│x y       │"; lines[1] != want {
+		t.Errorf("tab was not turned into a space: %q, want %q", lines[1], want)
+	}
+	if want := "│zq        │"; lines[2] != want {
+		t.Errorf("NUL was not dropped: %q, want %q", lines[2], want)
+	}
+	checkWidth(t, "sanitized box", out, 12, 4)
+	for _, r := range plain {
+		if r != '\n' && (r < 0x20 || r == 0x7f) {
+			t.Errorf("box output still contains the control character %q", r)
+		}
+	}
+
+	// The info string is sanitized the same way as the title.
+	info := BoxWithInfo("t", "4\n2%", "", 14, 3, th)
+	infoTop := strings.Split(ansi.Strip(info), "\n")[0]
+	if !strings.Contains(infoTop, "4 2%") {
+		t.Errorf("info newline was not turned into a space: %q", infoTop)
+	}
+	checkWidth(t, "info with newline", info, 14, 3)
+
+	// A title carrying a tab keeps its shape too.
+	tabbed := Box("a\tb", "", 12, 3, th)
+	if top := strings.Split(ansi.Strip(tabbed), "\n")[0]; top != "╭─ a b "+strings.Repeat("─", 4)+"╮" {
+		t.Errorf("tabbed title = %q", top)
+	}
+
+	// Escape sequences in a title are stripped, so they cannot leak into the
+	// border, while content keeps its own styling.
+	styled := BoxWithInfo("\x1b[31mcpu\x1b[0m", "\x1b[32m42%\x1b[0m", "\x1b[33mhot\x1b[0m", 20, 3, th)
+	styledTop := strings.Split(ansi.Strip(styled), "\n")[0]
+	if want := "╭─ cpu " + strings.Repeat("─", 7) + " 42% ╮"; styledTop != want {
+		t.Errorf("styled label = %q, want %q", styledTop, want)
+	}
+	if !strings.Contains(styled, "\x1b[33m") {
+		t.Error("content styling was stripped")
+	}
+}
+
+// dotMask is the braille dot mask of the first cell of a one-cell graph.
+func dotMask(t *testing.T, out string) int {
+	t.Helper()
+	plain := ansi.Strip(out)
+	if w := ansi.StringWidth(plain); w != 1 {
+		t.Fatalf("graph %q is %d cells wide, want 1", plain, w)
+	}
+	return int([]rune(plain)[0]) - 0x2800
+}
+
+// TestGraphSaturates covers fix 4: a value above max must fill the column, even
+// when the division overflows (math.MaxFloat64, +Inf). Converting an infinite
+// float to int used to wrap around and leave a single dot.
+func TestGraphSaturates(t *testing.T) {
+	th := DefaultTheme()
+	full := ansi.Strip(Graph([]float64{100, 100}, 1, 2, 100, th.CPU))
+	// One row is four dots per sample column; with both samples full that is
+	// every braille dot, 0x47 on the left and 0xb8 on the right.
+	if got := dotMask(t, Graph([]float64{100, 100}, 1, 1, 100, th.CPU)); got != 0xFF {
+		t.Fatalf("a full 1-row cell has mask %#x, want 0xff", got)
+	}
+	for _, v := range []float64{math.MaxFloat64, math.Inf(1), 200, 100} {
+		if got := ansi.Strip(Graph([]float64{v, v}, 1, 2, 100, th.CPU)); got != full {
+			t.Errorf("Graph(%v) = %q, want a saturated column %q", v, got, full)
+		}
+		if got := dotMask(t, Graph([]float64{v}, 1, 1, 100, th.CPU)); got != 0xB8 {
+			t.Errorf("Graph(%v) mask = %#x, want 0xb8", v, got)
+		}
+	}
+}
+
+// TestGraphAutoScaleMinimum covers the rest of fix 4: auto-scaling ignores
+// NaN/Inf samples, applies the documented minimum of 1, and still saturates an
+// infinite sample.
+func TestGraphAutoScaleMinimum(t *testing.T) {
+	th := DefaultTheme()
+	// A lone 0.25 with auto-scaling: the limit is the minimum 1, so one dot out
+	// of four, not a full column.
+	if got := dotMask(t, Graph([]float64{0.25}, 1, 1, 0, th.CPU)); got != 0x80 {
+		t.Errorf("Graph(0.25) mask = %#x, want 0x80 (one dot in the newest column)", got)
+	}
+	// The same while an infinite sample is also present: the limit stays 1 for
+	// the finite value and the infinite one fills its column.
+	if got, want := dotMask(t, Graph([]float64{0.5, math.Inf(1)}, 1, 1, 0, th.CPU)), 0x44|0xB8; got != want {
+		t.Errorf("Graph(0.5, +Inf) mask = %#x, want %#x", got, want)
+	}
+	// A NaN sample draws nothing and does not scale the graph either.
+	if got := dotMask(t, Graph([]float64{math.NaN(), 0.5}, 1, 1, 0, th.CPU)); got != 0xA0 {
+		t.Errorf("Graph(NaN, 0.5) mask = %#x, want 0xa0 (two dots, nothing for NaN)", got)
+	}
+}
+
+// TestBoxDoesNotSplitHugeContent covers fix 6: only the visible lines are
+// processed, so a huge content string does not allocate per line.
+func TestBoxDoesNotSplitHugeContent(t *testing.T) {
+	th := DefaultTheme()
+	const line = "a line that is far too wide for the box\n"
+	huge := strings.Repeat(line, 200_000) // ~7.8 MB, 200k lines
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	out := Box("t", huge, 20, 4, th)
+	runtime.ReadMemStats(&after)
+
+	checkWidth(t, "huge content", out, 20, 4)
+	plain := ansi.Strip(out)
+	if !strings.Contains(plain, "a line that is far") {
+		t.Errorf("first content line missing: %q", plain)
+	}
+	// strings.Split of that content alone allocates ~200k string headers (3 MB).
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 1<<20 {
+		t.Errorf("Box allocated %d bytes for %d bytes of content", grew, len(huge))
 	}
 }

@@ -33,11 +33,12 @@ var (
 //
 // Every cell is 2 samples wide and 4 dots tall, so h rows give 4*h levels of
 // vertical resolution. Values are scaled to 0..max; max <= 0 (or NaN/Inf) takes
-// the largest value in values instead, at least 1. A value > 0 always shows at
-// least one dot and a value above max is clamped to a full column. Rows are
+// the largest finite value in values instead, at least 1. A value > 0 always
+// shows at least one dot; a value above max (including +Inf and MaxFloat64) is
+// clamped to a full column, and NaN or a negative value draws nothing. Rows are
 // colored by height along grad: the bottom row gets the first stop, the top row
-// the last one (a one-row graph uses the start color). Empty cells are drawn as
-// U+2800 with no color.
+// the last one (a one-row graph uses the start color). An empty or nil grad
+// draws the graph without color, and empty cells are U+2800 with no color.
 func Graph(values []float64, width, height int, maxValue float64, grad []color.Color) string {
 	return graph(values, width, height, maxValue, grad, false)
 }
@@ -69,14 +70,20 @@ func graph(values []float64, width, height int, maxValue float64, grad []color.C
 		}
 		v := values[idx]
 		if math.IsNaN(v) || v <= 0 {
-			continue
+			continue // NaN and non-positive samples leave the column empty
 		}
-		d := int(math.Round(v / limit * float64(totalDots)))
-		heights[i] = min(max(d, 1), totalDots)
+		// Clamp in float space first: v/limit can overflow for a huge sample
+		// (math.MaxFloat64, +Inf), and converting that to int is undefined.
+		f := v / limit * float64(totalDots)
+		if f > float64(totalDots) {
+			f = float64(totalDots)
+		}
+		heights[i] = min(max(int(math.Round(f)), 1), totalDots)
 	}
 
 	// One color per row. r counts rows from the top.
 	pal := paletteOf(grad)
+	colored := pal.hasColor()
 	rowColor := make([]rgb, height)
 	for r := range rowColor {
 		t := 0.0
@@ -86,7 +93,7 @@ func graph(values []float64, width, height int, maxValue float64, grad []color.C
 				t = 1 - t
 			}
 		}
-		rowColor[r] = pal.atRGB(t)
+		rowColor[r], _ = pal.atRGB(t) // zero when there is no color
 	}
 
 	bits := &dotsFromBottom
@@ -122,7 +129,7 @@ func graph(values []float64, width, height int, maxValue float64, grad []color.C
 			row[3*c+1] = 0xA0 | m>>6
 			row[3*c+2] = 0x80 | m&0x3F
 		}
-		if !blank {
+		if !blank && colored {
 			st.setRGB(rowColor[r])
 		}
 		sb.Write(row)
@@ -142,12 +149,15 @@ func scaleMax(values []float64, maxValue float64) float64 {
 	}
 	top := 0.0
 	for _, v := range values {
-		if v > top { // false for NaN
+		// NaN and infinities do not scale the graph: NaN samples draw nothing
+		// and an infinite sample saturates its column instead of flattening
+		// every other one.
+		if v > top && !math.IsInf(v, 0) {
 			top = v
 		}
 	}
-	if top <= 0 {
-		return 1
+	if top < 1 {
+		return 1 // documented minimum auto-scale
 	}
 	return top
 }
