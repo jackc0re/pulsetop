@@ -73,6 +73,39 @@ func TestNetFirstSampleFilters(t *testing.T) {
 	}
 }
 
+// TestNetZeroCounterBaseline checks that an adapter with no traffic yet keeps a
+// baseline: the first bytes after it comes up are a proper delta, not a lost
+// sample or a bogus burst.
+func TestNetZeroCounterBaseline(t *testing.T) {
+	n, _, clk := newScriptedNet(
+		[]net.IOCountersStat{{Name: "Wi-Fi", BytesRecv: 0, BytesSent: 0}},
+		[]net.IOCountersStat{{Name: "Wi-Fi", BytesRecv: 1000, BytesSent: 400}},
+		[]net.IOCountersStat{{Name: "Wi-Fi", BytesRecv: 3000, BytesSent: 1400}},
+	)
+
+	if got := collectNet(t, n); len(got) != 0 {
+		t.Fatalf("adapters = %+v, want none for an all-zero adapter", got)
+	}
+
+	clk.advance(time.Second)
+	got := collectNet(t, n)
+	if len(got) != 1 {
+		t.Fatalf("adapters = %+v, want Wi-Fi", got)
+	}
+	approx(t, "RxBps", got[0].RxBps, 1000, 1e-9)
+	approx(t, "TxBps", got[0].TxBps, 400, 1e-9)
+	if got[0].RxTotal != 1000 || got[0].TxTotal != 400 {
+		t.Fatalf("totals = %d/%d, want 1000/400", got[0].RxTotal, got[0].TxTotal)
+	}
+
+	clk.advance(time.Second)
+	got = collectNet(t, n)
+	approx(t, "RxBps", got[0].RxBps, 2000, 1e-9)
+	if got[0].RxTotal != 3000 || got[0].TxTotal != 1400 {
+		t.Fatalf("totals = %d/%d, want 3000/1400", got[0].RxTotal, got[0].TxTotal)
+	}
+}
+
 func TestNetRatesUseRealElapsedTime(t *testing.T) {
 	n, _, clk := newScriptedNet(
 		[]net.IOCountersStat{

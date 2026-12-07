@@ -62,16 +62,22 @@ func (n *Net) Collect(ctx context.Context, s *metrics.Snapshot) error {
 	out := make([]metrics.NetIface, 0, len(stats))
 	next := make(map[string]netCounters, len(stats))
 	for _, st := range stats {
-		// Loopback traffic is not real network use, and adapters that never
-		// carried a byte (idle virtual adapters, disconnected NICs) are noise.
-		if isLoopbackName(st.Name) || (st.BytesRecv == 0 && st.BytesSent == 0) {
+		// Loopback traffic is not real network use.
+		if isLoopbackName(st.Name) || st.Name == "" {
 			continue
 		}
 		if _, dup := next[st.Name]; dup {
 			continue
 		}
 		cur := netCounters{rx: st.BytesRecv, tx: st.BytesSent}
+		// The baseline is kept even for an adapter that has not carried a byte
+		// yet (idle virtual adapter, NIC that is still coming up): it is hidden
+		// from the result, but its first real traffic is then a proper delta
+		// instead of being lost or reported as a bogus burst.
 		next[st.Name] = cur
+		if cur.rx == 0 && cur.tx == 0 {
+			continue
+		}
 
 		tot := n.totals[st.Name]
 		var rxBps, txBps float64

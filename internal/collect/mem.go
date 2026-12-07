@@ -4,17 +4,34 @@ import (
 	"context"
 	"errors"
 	"math"
+	"time"
 
 	"github.com/shirou/gopsutil/v4/mem"
 
 	"github.com/jackc0re/pulsetop/internal/metrics"
 )
 
+const (
+	// maxSwapTotal is a sanity ceiling for the pagefile/swap size (1 PiB).
+	// Anything larger is a garbage counter, not a real swap file.
+	maxSwapTotal = uint64(1) << 50
+	// swapErrorLimit and swapRetryDelay form a short circuit breaker: gopsutil
+	// leaks a PDH query on every failed swap read when the paging counter is
+	// missing, so after a few consecutive failures the swap source is left
+	// alone for a while.
+	swapErrorLimit = 3
+	swapRetryDelay = 5 * time.Minute
+)
+
 // Mem samples physical memory and the swap/pagefile. The gopsutil functions
-// are injectable so tests can use fake counters.
+// and the clock are injectable so tests can use fake counters.
 type Mem struct {
 	virtual func(ctx context.Context) (*mem.VirtualMemoryStat, error)
 	swap    func(ctx context.Context) (*mem.SwapMemoryStat, error)
+	now     func() time.Time
+
+	swapErrs    int       // consecutive swap failures
+	swapPauseTo time.Time // while after this, swap is not queried at all
 }
 
 // NewMem returns a memory collector.
@@ -22,6 +39,7 @@ func NewMem() *Mem {
 	return &Mem{
 		virtual: mem.VirtualMemoryWithContext,
 		swap:    mem.SwapMemoryWithContext,
+		now:     time.Now,
 	}
 }
 
@@ -48,14 +66,40 @@ func (m *Mem) Collect(ctx context.Context, s *metrics.Snapshot) error {
 		UsedPct:   pctOf(vm.Used, vm.Total, vm.UsedPercent),
 	}
 	// Swap is best effort: a machine without a pagefile must still show memory,
-	// so a swap error leaves the swap fields zero instead of failing the sample.
-	if sw, err := m.swap(ctx); err == nil && sw != nil {
+	// so an unavailable swap source leaves the swap fields zero.
+	if sw := m.readSwap(ctx); sw != nil {
 		out.SwapTotal = sw.Total
 		out.SwapUsed = sw.Used
 		out.SwapPct = pctOf(sw.Used, sw.Total, sw.UsedPercent)
 	}
 	s.Mem = out
 	return nil
+}
+
+// readSwap returns the swap stats, or nil when swap is unavailable: the read
+// failed, the breaker is open, the source returned nothing, or the numbers are
+// implausible (used > total, or a total beyond any real pagefile).
+func (m *Mem) readSwap(ctx context.Context) *mem.SwapMemoryStat {
+	if m.now().Before(m.swapPauseTo) {
+		return nil
+	}
+	m.swapPauseTo = time.Time{}
+
+	sw, err := m.swap(ctx)
+	if err != nil || sw == nil {
+		m.swapErrs++
+		if m.swapErrs >= swapErrorLimit {
+			m.swapErrs = 0
+			m.swapPauseTo = m.now().Add(swapRetryDelay)
+		}
+		return nil
+	}
+	m.swapErrs = 0
+
+	if sw.Used > sw.Total || sw.Total > maxSwapTotal {
+		return nil
+	}
+	return sw
 }
 
 // clampPct limits a percentage to 0–100 and turns NaN into 0.

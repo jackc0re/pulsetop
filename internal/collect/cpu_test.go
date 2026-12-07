@@ -120,11 +120,20 @@ func TestCPUBusyPct(t *testing.T) {
 			want: 100,
 		},
 		{
-			// idle counter went backwards: busy share > 100 %, must clamp.
-			name: "negative idle delta clamps",
+			// The idle counter went backwards: that is a reset, not a
+			// "more than fully busy" sample, so report 0 instead of 100.
+			name: "negative idle delta is a reset",
 			prev: cpu.TimesStat{Idle: 100, User: 100},
 			cur:  cpu.TimesStat{Idle: 50, User: 300},
-			want: 100,
+			want: 0,
+		},
+		{
+			// Idle grew by more than the whole sample: the counters disagree
+			// (reset mid-interval), so there is no meaningful percentage.
+			name: "idle delta larger than total delta",
+			prev: cpu.TimesStat{Idle: 0, User: 100},
+			cur:  cpu.TimesStat{Idle: 150, User: 0},
+			want: 0,
 		},
 		{
 			name: "no progress",
@@ -243,7 +252,9 @@ func TestCPUPerCoreCountChange(t *testing.T) {
 					t.Fatalf("collect 1: PerCorePct[%d] = %v, want 0 after resize", i, p)
 				}
 			}
-			approx(t, "collect 1 TotalPct", s.CPU.TotalPct, 50, 1e-9)
+			// A changed core count is a discontinuity for the whole sample: the
+			// aggregate baseline is reset too, not just the per-core ones.
+			approx(t, "collect 1 TotalPct", s.CPU.TotalPct, 0, 1e-9)
 		case 2:
 			// Baseline was refreshed, per-core deltas are real again.
 			approx(t, "PerCorePct[0]", s.CPU.PerCorePct[0], 50, 1e-9)

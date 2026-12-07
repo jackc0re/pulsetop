@@ -88,11 +88,11 @@ func (c *CPU) Collect(ctx context.Context, s *metrics.Snapshot) error {
 	out.PerCorePct = make([]float64, len(perCore))
 
 	if c.havePrev {
-		out.TotalPct = busyPct(c.prevTotal, total[0])
-		// A changed core count (hot-plug, VM resize) invalidates the per-core
-		// baselines; report 0 % for this sample and start over rather than
-		// indexing out of range.
+		// A changed core count (hot-plug, VM resize) is a discontinuity for the
+		// whole sample, not just for the cores that appeared: report 0 % for
+		// this sample and start over rather than mixing incomparable counters.
 		if len(c.prevPer) == len(perCore) {
+			out.TotalPct = busyPct(c.prevTotal, total[0])
 			for i := range perCore {
 				out.PerCorePct[i] = busyPct(c.prevPer[i], perCore[i])
 			}
@@ -136,12 +136,21 @@ func cpuTotal(t cpu.TimesStat) float64 {
 }
 
 // busyPct is the busy share of the time elapsed between two samples, clamped
-// to 0–100. A non-positive delta (counter reset, clock going backwards) yields
-// 0 instead of a NaN or a negative value.
+// to 0–100. Any counter that cannot be trusted — no progress, a reset, an idle
+// counter that went backwards, or more idle time than total time — yields 0
+// instead of a NaN, a negative value or a bogus 100 %.
 func busyPct(prev, cur cpu.TimesStat) float64 {
 	dt := cpuTotal(cur) - cpuTotal(prev)
 	if dt <= 0 {
 		return 0
 	}
-	return clampPct((dt - (cur.Idle - prev.Idle)) / dt * 100)
+	idle := cur.Idle - prev.Idle
+	if idle < 0 {
+		return 0 // idle went backwards: a reset, not "more than fully busy"
+	}
+	busy := dt - idle
+	if busy < 0 {
+		return 0 // idle grew by more than the whole sample: counters disagree
+	}
+	return clampPct(busy / dt * 100)
 }
