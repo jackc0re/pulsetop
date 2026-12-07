@@ -7,14 +7,18 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/jackc0re/pulsetop/internal/collect"
+	"github.com/jackc0re/pulsetop/internal/config"
 	"github.com/jackc0re/pulsetop/internal/sensors"
 	"github.com/jackc0re/pulsetop/internal/ui"
+	"github.com/jackc0re/pulsetop/internal/ui/widgets"
 )
 
 // version is what -version prints.
@@ -41,18 +45,23 @@ func main() {
 }
 
 func run() error {
-	refresh := flag.Duration("refresh", time.Second, "refresh interval, clamped to 250ms-5s")
+	cfg := loadConfig(os.Stderr)
+	registerPreferences(flag.CommandLine, &cfg)
 	lhmURL := flag.String("lhm-url", sensors.DefaultLHMURL, "LibreHardwareMonitor data.json URL")
 	noLHM := flag.Bool("no-lhm", false, "do not read temperatures from LibreHardwareMonitor")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	dump := flag.Int("dump", 0, "debug: print N frames at 120x40, one second apart, and exit")
 	flag.Parse()
 
+	theme, err := selectedTheme(cfg.Theme)
+	if err != nil {
+		return err
+	}
 	if *showVersion {
 		fmt.Println("pulsetop " + version)
 		return nil
 	}
-	*refresh = clampRefresh(*refresh)
+	cfg.Refresh = clampRefresh(cfg.Refresh)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -67,17 +76,64 @@ func run() error {
 	if !*noLHM {
 		collectors = append(collectors, &collect.Temps{Src: sensors.NewLHM(*lhmURL, time.Second)})
 	}
-	hub := collect.NewHub(*refresh, collectors...)
+	hub := collect.NewHub(cfg.Refresh, collectors...)
 	hub.Run(ctx)
 
-	model := ui.New(hub)
+	dirty := false
+	model := ui.NewWithOptions(hub, ui.Options{
+		Theme: theme,
+		OnChange: func(theme string, refresh time.Duration) {
+			cfg.Theme, cfg.Refresh = theme, refresh
+			dirty = true
+		},
+	})
 	if *dump > 0 {
 		return dumpFrames(model, *dump)
 	}
 
 	program := tea.NewProgram(model, tea.WithContext(ctx))
-	_, err := program.Run()
+	_, err = program.Run()
+	if dirty {
+		if saveErr := config.Save(cfg); saveErr != nil {
+			fmt.Fprintln(os.Stderr, "pulsetop: warning: save config:", saveErr)
+		}
+	}
 	return programError(err)
+}
+
+func loadConfig(stderr io.Writer) config.Config {
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintln(stderr, "pulsetop: warning: load config:", err)
+		return config.Defaults()
+	}
+	if _, ok := widgets.ThemeByName(cfg.Theme); !ok {
+		fallback := config.Defaults().Theme
+		fmt.Fprintf(stderr, "pulsetop: warning: unknown config theme %q, using %s\n", cfg.Theme, fallback)
+		cfg.Theme = fallback
+	}
+	return cfg
+}
+
+func registerPreferences(flags *flag.FlagSet, cfg *config.Config) {
+	flags.StringVar(&cfg.Theme, "theme", cfg.Theme, "color theme: "+themeNames())
+	flags.DurationVar(&cfg.Refresh, "refresh", cfg.Refresh, "refresh interval, clamped to 250ms-5s")
+}
+
+func selectedTheme(name string) (widgets.Theme, error) {
+	if theme, ok := widgets.ThemeByName(name); ok {
+		return theme, nil
+	}
+	return widgets.Theme{}, fmt.Errorf("unknown theme %q (valid themes: %s)", name, themeNames())
+}
+
+func themeNames() string {
+	themes := widgets.Themes()
+	names := make([]string, len(themes))
+	for i, theme := range themes {
+		names[i] = theme.Name
+	}
+	return strings.Join(names, ", ")
 }
 
 // clampRefresh keeps the interval inside the range the interface and the

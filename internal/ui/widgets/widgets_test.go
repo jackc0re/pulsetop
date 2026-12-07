@@ -123,12 +123,12 @@ func TestGradientEndpoints(t *testing.T) {
 	if got := Gradient(stops, 1); got != stops[1] {
 		t.Errorf("Gradient(stops, 1) = %v, want the last stop %v", got, stops[1])
 	}
-	three := DefaultTheme().CPU
+	three := DefaultTheme().Temp
 	if got := Gradient(three, 0); got != three[0] {
-		t.Errorf("Gradient(CPU, 0) = %v, want %v", got, three[0])
+		t.Errorf("Gradient(Temp, 0) = %v, want %v", got, three[0])
 	}
 	if got := Gradient(three, 1); got != three[2] {
-		t.Errorf("Gradient(CPU, 1) = %v, want %v", got, three[2])
+		t.Errorf("Gradient(Temp, 1) = %v, want %v", got, three[2])
 	}
 }
 
@@ -160,10 +160,10 @@ func TestGradientClamps(t *testing.T) {
 }
 
 func TestGradientInterpolates(t *testing.T) {
-	stops := DefaultTheme().CPU
+	stops := DefaultTheme().Temp
 	// Three stops: t=0.5 is the exact middle stop, t=0.25 lies between two.
 	if got := Gradient(stops, 0.5); got != stops[1] {
-		t.Errorf("Gradient(CPU, 0.5) = %v, want the middle stop %v", got, stops[1])
+		t.Errorf("Gradient(Temp, 0.5) = %v, want the middle stop %v", got, stops[1])
 	}
 	mid := Gradient(stops, 0.25)
 	if mid == stops[0] || mid == stops[1] {

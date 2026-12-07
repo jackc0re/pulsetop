@@ -1,14 +1,99 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/jackc0re/pulsetop/internal/config"
 )
+
+func TestPreferenceFlagsOverrideConfig(t *testing.T) {
+	configured := config.Config{Theme: "paper", Layout: "dashboard", Refresh: 2 * time.Second}
+	cases := []struct {
+		name        string
+		args        []string
+		wantTheme   string
+		wantRefresh time.Duration
+	}{
+		{"configured values", nil, "paper", 2 * time.Second},
+		{"theme flag", []string{"--theme", "ember"}, "ember", 2 * time.Second},
+		{"refresh flag", []string{"-refresh", "250ms"}, "paper", 250 * time.Millisecond},
+		{"both flags", []string{"--theme=dusk", "-refresh=500ms"}, "dusk", 500 * time.Millisecond},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := configured
+			flags := flag.NewFlagSet("pulsetop", flag.ContinueOnError)
+			registerPreferences(flags, &cfg)
+			if err := flags.Parse(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			theme, err := selectedTheme(cfg.Theme)
+			if err != nil || theme.Name != tc.wantTheme {
+				t.Errorf("selected theme = %q, %v, want %q", theme.Name, err, tc.wantTheme)
+			}
+			if cfg.Refresh != tc.wantRefresh || cfg.Layout != configured.Layout {
+				t.Errorf("preferences = %+v, want %s and %s", cfg, tc.wantRefresh, configured.Layout)
+			}
+		})
+	}
+
+	cfg := config.Defaults()
+	flags := flag.NewFlagSet("pulsetop", flag.ContinueOnError)
+	registerPreferences(flags, &cfg)
+	if err := flags.Parse([]string{"--theme=unknown"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := selectedTheme(cfg.Theme)
+	if err == nil || !strings.Contains(err.Error(), `unknown theme "unknown"`) ||
+		!strings.Contains(err.Error(), "dusk, ember, glacier, phosphor, sakura, paper") {
+		t.Errorf("unknown theme error = %v, want all valid names", err)
+	}
+}
+
+func TestLoadConfigWarnings(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APPDATA", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("home", dir)
+
+	var stderr bytes.Buffer
+	if got := loadConfig(&stderr); got != config.Defaults() || stderr.Len() != 0 {
+		t.Fatalf("missing config loaded %+v with warning %q", got, &stderr)
+	}
+	cfg := config.Config{Theme: "unknown", Layout: "dashboard", Refresh: time.Second}
+	if err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Theme = "dusk"
+	if got := loadConfig(&stderr); got != cfg || !strings.Contains(stderr.String(), "unknown config theme") {
+		t.Fatalf("unknown config theme loaded %+v with warning %q", got, &stderr)
+	}
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(configDir, "pulsetop", "config.toml")
+	if err := os.WriteFile(file, []byte(`theme = "paper"
+refresh = 500`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if got := loadConfig(&stderr); got != config.Defaults() || !strings.Contains(stderr.String(), "line 2:") {
+		t.Fatalf("malformed config loaded %+v with warning %q", got, &stderr)
+	}
+}
 
 func TestClampRefresh(t *testing.T) {
 	cases := []struct {
