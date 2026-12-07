@@ -35,8 +35,12 @@ type Source interface {
 
 // Options supplies the initial theme and receives live preference changes.
 type Options struct {
-	Theme    widgets.Theme
-	OnChange func(theme string, refresh time.Duration)
+	Theme widgets.Theme
+	// KeepTerminalColors leaves the terminal's own background and foreground
+	// alone. Themes then color only text, which avoids terminals that cannot
+	// reset colors on exit (e.g. Windows Terminal before 1.22).
+	KeepTerminalColors bool
+	OnChange           func(theme string, refresh time.Duration)
 }
 
 var themes = widgets.Themes()
@@ -59,6 +63,8 @@ type Model struct {
 	src      Source
 	th       widgets.Theme
 	onChange func(theme string, refresh time.Duration)
+	// keepTermColors leaves the terminal background and foreground alone.
+	keepTermColors bool
 
 	width, height int
 	visible       Panels
@@ -92,12 +98,13 @@ func NewWithOptions(src Source, opts Options) *Model {
 		opts.Theme = widgets.DefaultTheme()
 	}
 	m := &Model{
-		src:      src,
-		th:       opts.Theme,
-		onChange: opts.OnChange,
-		visible:  AllPanels(),
-		snap:     src.Latest(),
-		interval: src.Interval(),
+		src:            src,
+		th:             opts.Theme,
+		onChange:       opts.OnChange,
+		keepTermColors: opts.KeepTerminalColors,
+		visible:        AllPanels(),
+		snap:           src.Latest(),
+		interval:       src.Interval(),
 	}
 	if m.interval <= 0 {
 		m.interval = time.Second
@@ -137,8 +144,10 @@ func (m *Model) View() tea.View {
 	view := tea.NewView(m.frame())
 	view.AltScreen = true
 	view.WindowTitle = "pulsetop"
-	view.BackgroundColor = m.th.Bg
-	view.ForegroundColor = m.th.Text
+	if !m.keepTermColors {
+		view.BackgroundColor = m.th.Bg
+		view.ForegroundColor = m.th.Text
+	}
 	return view
 }
 

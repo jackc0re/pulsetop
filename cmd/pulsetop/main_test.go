@@ -18,7 +18,7 @@ import (
 )
 
 func TestPreferenceFlagsOverrideConfig(t *testing.T) {
-	configured := config.Config{Theme: "paper", Layout: "dashboard", Refresh: 2 * time.Second}
+	configured := config.Config{Theme: "paper", Layout: "dashboard", Refresh: 2 * time.Second, Background: "theme"}
 	cases := []struct {
 		name        string
 		args        []string
@@ -72,7 +72,7 @@ func TestLoadConfigWarnings(t *testing.T) {
 	if got := loadConfig(&stderr); got != config.Defaults() || stderr.Len() != 0 {
 		t.Fatalf("missing config loaded %+v with warning %q", got, &stderr)
 	}
-	cfg := config.Config{Theme: "unknown", Layout: "dashboard", Refresh: time.Second}
+	cfg := config.Config{Theme: "unknown", Layout: "dashboard", Refresh: time.Second, Background: "theme"}
 	if err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -145,5 +145,18 @@ func TestProgramError(t *testing.T) {
 		if got != nil {
 			t.Errorf("%s: got error %v, want a clean exit", c.name, got)
 		}
+	}
+}
+
+func TestChangedPreferencesOnlyLiveChanges(t *testing.T) {
+	start := config.Config{Theme: "dusk", Layout: "focus", Refresh: time.Second, Background: "theme"}
+	now := start
+	now.Refresh = 500 * time.Millisecond
+	got := changedPreferences(start, now)
+	if len(got) != 1 || got["refresh"] != "500ms" {
+		t.Fatalf("changedPreferences = %v, want only refresh", got)
+	}
+	if got := changedPreferences(start, start); len(got) != 0 {
+		t.Fatalf("no change gave %v", got)
 	}
 }

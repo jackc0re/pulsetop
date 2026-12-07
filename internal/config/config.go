@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,14 +21,19 @@ type Config struct {
 	Theme   string
 	Layout  string
 	Refresh time.Duration
+	// Background is "theme" (paint the terminal with the theme's colors) or
+	// "terminal" (keep the terminal's own background and foreground).
+	Background string
 }
 
 // Defaults returns the preferences used for an empty or missing config.
 func Defaults() Config {
-	return Config{Theme: "dusk", Layout: "focus", Refresh: 250 * time.Millisecond}
+	return Config{Theme: "dusk", Layout: "focus", Refresh: 250 * time.Millisecond, Background: "theme"}
 }
 
 func validLayout(layout string) bool { return layout == "focus" || layout == "dashboard" }
+
+func validBackground(bg string) bool { return bg == "theme" || bg == "terminal" }
 
 func path() (string, error) {
 	dir, err := os.UserConfigDir()
@@ -87,6 +93,11 @@ func parse(r io.Reader) (Config, error) {
 				return Config{}, fmt.Errorf("line %d: layout must be focus or dashboard", line)
 			}
 			cfg.Layout = value
+		case "background":
+			if !validBackground(value) {
+				return Config{}, fmt.Errorf("line %d: background must be theme or terminal", line)
+			}
+			cfg.Background = value
 		case "refresh":
 			cfg.Refresh, err = time.ParseDuration(value)
 			if err != nil {
@@ -100,16 +111,78 @@ func parse(r io.Reader) (Config, error) {
 	return cfg, nil
 }
 
-// Save writes preferences to a temporary file beside the config and replaces
-// the config only after the new contents have been written and closed.
+// Save writes every preference. It is Update with all keys set.
 func Save(cfg Config) error {
 	if !validLayout(cfg.Layout) {
 		return fmt.Errorf("invalid layout %q: expected focus or dashboard", cfg.Layout)
+	}
+	if !validBackground(cfg.Background) {
+		return fmt.Errorf("invalid background %q: expected theme or terminal", cfg.Background)
+	}
+	return Update(map[string]string{
+		"theme":      cfg.Theme,
+		"layout":     cfg.Layout,
+		"refresh":    cfg.Refresh.String(),
+		"background": cfg.Background,
+	})
+}
+
+// Update sets the given keys in the config file and keeps everything else in
+// it (comments, other keys, unknown keys) as it is; keys not yet in the file
+// are appended. An existing file that does not parse is left untouched and
+// an error returned, so a hand-written config is never lost. The file is
+// replaced atomically: a temporary file beside it is written, synced, closed
+// and renamed over it.
+func Update(set map[string]string) error {
+	if len(set) == 0 {
+		return nil
 	}
 	file, err := path()
 	if err != nil {
 		return err
 	}
+	old, err := os.ReadFile(file)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if _, err := parse(strings.NewReader(string(old))); err != nil {
+		return fmt.Errorf("%s: not overwriting a config that does not parse: %w", file, err)
+	}
+
+	var out strings.Builder
+	done := map[string]bool{}
+	if len(old) > 0 {
+		for _, line := range strings.SplitAfter(string(old), "\n") {
+			if line == "" {
+				continue
+			}
+			text := strings.TrimSpace(line)
+			if m := assignment.FindStringSubmatch(text); m != nil {
+				if v, ok := set[m[1]]; ok {
+					if !done[m[1]] {
+						out.WriteString(m[1] + " = " + quote(v) + "\n")
+						done[m[1]] = true
+					}
+					continue // a duplicate of a key being set is dropped
+				}
+			}
+			out.WriteString(line)
+			if !strings.HasSuffix(line, "\n") {
+				out.WriteString("\n")
+			}
+		}
+	}
+	keys := make([]string, 0, len(set))
+	for k := range set {
+		if !done[k] {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		out.WriteString(k + " = " + quote(set[k]) + "\n")
+	}
+
 	dir := filepath.Dir(file)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -119,8 +192,7 @@ func Save(cfg Config) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, writeErr := fmt.Fprintf(f, "theme = %s\nlayout = %s\nrefresh = %s\n",
-		quote(cfg.Theme), quote(cfg.Layout), quote(cfg.Refresh.String()))
+	_, writeErr := io.WriteString(f, out.String())
 	if writeErr == nil {
 		writeErr = f.Sync()
 	}

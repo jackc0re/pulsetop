@@ -81,12 +81,14 @@ func run() error {
 	hub := collect.NewHub(cfg.Refresh, collectors...)
 	hub.Run(ctx)
 
-	dirty := false
+	// Only preferences changed live are written back, so a one-off flag such
+	// as -theme never overwrites the saved value unless the user changed it.
+	start := cfg
 	model := ui.NewWithOptions(hub, ui.Options{
-		Theme: theme,
+		Theme:              theme,
+		KeepTerminalColors: cfg.Background == "terminal",
 		OnChange: func(theme string, refresh time.Duration) {
 			cfg.Theme, cfg.Refresh = theme, refresh
-			dirty = true
 		},
 	})
 	if *dump > 0 {
@@ -95,12 +97,28 @@ func run() error {
 
 	program := tea.NewProgram(model, tea.WithContext(ctx))
 	_, err = program.Run()
-	if dirty {
-		if saveErr := config.Save(cfg); saveErr != nil {
+	if changed := changedPreferences(start, cfg); len(changed) > 0 {
+		if saveErr := config.Update(changed); saveErr != nil {
 			fmt.Fprintln(os.Stderr, "pulsetop: warning: save config:", saveErr)
 		}
 	}
 	return programError(err)
+}
+
+// changedPreferences is the config keys whose live value differs from the one
+// pulsetop started with.
+func changedPreferences(start, now config.Config) map[string]string {
+	changed := map[string]string{}
+	if now.Theme != start.Theme {
+		changed["theme"] = now.Theme
+	}
+	if now.Refresh != start.Refresh {
+		changed["refresh"] = now.Refresh.String()
+	}
+	if now.Layout != start.Layout {
+		changed["layout"] = now.Layout
+	}
+	return changed
 }
 
 func loadConfig(stderr io.Writer) config.Config {
@@ -120,6 +138,10 @@ func loadConfig(stderr io.Writer) config.Config {
 func registerPreferences(flags *flag.FlagSet, cfg *config.Config) {
 	flags.StringVar(&cfg.Theme, "theme", cfg.Theme, "color theme: "+themeNames())
 	flags.DurationVar(&cfg.Refresh, "refresh", cfg.Refresh, "refresh interval, clamped to 250ms-5s")
+	flags.BoolFunc("term-bg", "keep the terminal's own background and text colors instead of the theme's", func(string) error {
+		cfg.Background = "terminal"
+		return nil
+	})
 }
 
 func selectedTheme(name string) (widgets.Theme, error) {

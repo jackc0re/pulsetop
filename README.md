@@ -22,6 +22,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o pulsetop.exe ./cmd/pulsetop
 pulsetop                 # 250 ms refresh by default
 pulsetop -refresh 500ms   # 250ms to 5s
 pulsetop --theme paper    # dusk, ember, glacier, phosphor, sakura, paper
+pulsetop -term-bg         # keep the terminal's own background instead of the theme's
 pulsetop -no-lhm         # don't read temperatures from LibreHardwareMonitor
 pulsetop -lhm-url http://localhost:8085/data.json
 ```
@@ -37,7 +38,10 @@ pulsetop -lhm-url http://localhost:8085/data.json
 
 Theme and refresh changes made with the keys are saved on exit to
 `%APPDATA%\pulsetop\config.toml` on Windows, or `pulsetop/config.toml` under the
-user configuration directory on other systems. Command-line flags override saved values.
+user configuration directory on other systems. Only the settings you changed while running are
+written; comments and other lines in the file are kept. Command-line flags override saved values
+for that run without being saved. Set `background = "terminal"` in the file to make `-term-bg`
+permanent (useful on Windows Terminal before 1.22, which cannot restore its colors on exit).
 
 The layout adapts to the terminal size (wide, medium and narrow arrangements); hidden panels give
 their space to the others. A truecolor terminal is recommended (Windows Terminal, Herdr).
