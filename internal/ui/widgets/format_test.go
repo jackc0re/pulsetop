@@ -83,11 +83,13 @@ func TestHumanRate(t *testing.T) {
 		{0.4, "0 B/s"},
 		{math.NaN(), "0 B/s"},
 		{999, "999 B/s"},
+		// Rates are decimal: 1 KB/s is exactly 1000 B/s.
+		{1000, "1.0 KB/s"},
 		{1024, "1.0 KB/s"},
-		{12615, "12.3 KB/s"},
-		{1048576, "1.0 MB/s"},
-		{1258291.2, "1.2 MB/s"},
-		{1.5 * 1024 * 1024 * 1024, "1.5 GB/s"},
+		{12615, "12.6 KB/s"},
+		{1e6, "1.0 MB/s"},
+		{1258291.2, "1.3 MB/s"},
+		{1.5e9, "1.5 GB/s"},
 	}
 	for _, c := range cases {
 		if got := HumanRate(c.in); got != c.want {
@@ -160,17 +162,18 @@ func TestHumanBytesCarriesOver(t *testing.T) {
 }
 
 // TestHumanRateCarriesOver is the same for rates, where the smallest unit is
-// "B/s" and a value below 1024 is printed without decimals.
+// "B/s" and a value below 1000 is printed without decimals.
 func TestHumanRateCarriesOver(t *testing.T) {
 	cases := []struct {
 		in   float64
 		want string
 	}{
-		{1023.4, "1023 B/s"},
-		{1023.5, "1.0 KB/s"},
-		{1048525, "1.0 MB/s"},
-		{1048575, "1.0 MB/s"},
-		{1073741823.5, "1.0 GB/s"},
+		{999.4, "999 B/s"},
+		{999.5, "1.0 KB/s"}, // rounds up to 1000 B/s: carry into KB/s
+		{1023.4, "1.0 KB/s"},
+		{999999, "1.0 MB/s"}, // 999.999 KB/s rounds up
+		{1499999, "1.5 MB/s"},
+		{999999999, "1.0 GB/s"},
 	}
 	for _, c := range cases {
 		if got := HumanRate(c.in); got != c.want {

@@ -62,6 +62,7 @@ func BoxWithInfo(title, info, content string, width, height int, th Theme) strin
 	}
 
 	sb.WriteByte('\n')
+	st.forget() // a box joined after another one starts after its reset
 	st.set(th.Border)
 	sb.WriteString("╰")
 	sb.WriteString(strings.Repeat("─", inner))

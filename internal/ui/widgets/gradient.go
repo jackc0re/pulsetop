@@ -109,7 +109,7 @@ func (p palette) at(t float64) color.Color {
 		from.l+frac*(to.l-from.l),
 		from.a+frac*(to.a-from.a),
 		from.b+frac*(to.b-from.b),
-	)
+	).Clamped() // Lab blends can leave the sRGB gamut
 }
 
 // atRGB is at in the allocation-free form widgets use per cell. ok is false when
@@ -138,6 +138,6 @@ func (p palette) atRGB(t float64) (c rgb, ok bool) {
 		from.l+frac*(to.l-from.l),
 		from.a+frac*(to.a-from.a),
 		from.b+frac*(to.b-from.b),
-	).RGB255()
+	).Clamped().RGB255() // out-of-gamut values would wrap in uint8
 	return rgb{r: r, g: g, b: b}, true
 }
