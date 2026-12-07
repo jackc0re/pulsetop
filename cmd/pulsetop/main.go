@@ -63,6 +63,8 @@ func run() error {
 		collect.NewDisk(),
 		collect.NewNet(),
 		collect.NewGPU(),
+		collect.NewProcs(),
+		collect.NewDiskIO(),
 	}
 	if !*noLHM {
 		collectors = append(collectors, &collect.Temps{Src: sensors.NewLHM(*lhmURL, time.Second)})
