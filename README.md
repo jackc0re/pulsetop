@@ -8,6 +8,28 @@ memory and pagefile, network up/down graphs per adapter, disk space and throughp
 
 ## Install
 
+### Download a prebuilt exe
+
+Grab the latest `.exe` from [Releases](https://github.com/jackc0re/pulsetop/releases/latest):
+
+| File | For |
+|---|---|
+| `pulsetop_<version>_windows_amd64.exe` | Windows 10/11 on Intel or AMD (most PCs) |
+| `pulsetop_<version>_windows_arm64.exe` | Windows on ARM (Snapdragon) |
+
+Rename it to `pulsetop.exe`, put it in a folder on your `PATH` (or next to where you run it), and
+start `pulsetop`. No installer and no admin rights needed. To check the download, compare its hash
+with `SHA256SUMS.txt` from the same release:
+
+```powershell
+Get-FileHash .\pulsetop_0.2.0_windows_amd64.exe -Algorithm SHA256
+```
+
+To update, download the newer `.exe` and replace the old one (quit pulsetop first). Your settings in
+`%APPDATA%\pulsetop\config.toml` are kept.
+
+### Build with Go
+
 Needs Go 1.26 or newer. pulsetop is pure Go (no cgo), so it builds to one static `.exe`:
 
 ```sh
@@ -15,6 +37,8 @@ go install github.com/jackc0re/pulsetop/cmd/pulsetop@latest
 # or, from a checkout
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o pulsetop.exe ./cmd/pulsetop
 ```
+
+`go install` puts it in `%USERPROFILE%\go\bin`; run the same command again to update.
 
 ## Use
 
