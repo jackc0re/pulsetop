@@ -85,3 +85,12 @@ Tasks 1–4 run in parallel. Codex reviews every T2+ task before it's accepted.
 ## Later
 
 - Linux collectors, process list, disk I/O, HWiNFO temp source, AMD/Intel GPUs (D3DKMT), themes config file
+
+## Backlog
+
+- **GPU processes by VRAM** (user, 2026-12-08): the biggest VRAM user should be at the top of the GPU
+  process table. Today `topGPUProcesses` (`internal/collect/procs.go`) sorts by `UtilPct`, then PID, and
+  then keeps the top 32, so with most processes at 0% the order is effectively by PID, and a big VRAM user
+  can fall off the list. To decide: sort by VRAM only, or by load first with VRAM breaking ties (busy
+  processes stay on top, idle ones are ordered by VRAM). Sort before the top-32 cut, and update
+  `TestTopGPUProcesses`.
