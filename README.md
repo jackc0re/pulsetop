@@ -6,7 +6,7 @@ A minimal, fast system monitor for the terminal, in the spirit of btop, built wi
 Shows CPU usage (total and per core) and temperatures, GPU usage, temperature, VRAM, power and clocks,
 memory and pagefile, network up/down graphs per adapter, disk space and throughput, and top CPU and GPU processes.
 
-![pulsetop's focus layout with the terminal theme: CPU and GPU panels side by side with big load numbers, VRAM in GB, history graphs, per-core loads and each device's top processes, and memory, disk and network panels below](docs/terminal-theme-focus.png)
+![pulsetop's focus layout with the terminal theme: CPU and GPU panels side by side with big load numbers, VRAM in GB, load and VRAM history graphs, a load bar per core and each device's busiest processes, and memory, disk and network panels below](docs/terminal-theme-focus.png)
 
 <details>
 <summary>Dashboard layout (press <code>m</code>)</summary>
