@@ -70,6 +70,7 @@ func TestTopGPUProcesses(t *testing.T) {
 		{PID: 3, Name: "p3.exe", UtilPct: 50, Engine: "3D", VRAMBytes: 42},
 		{PID: 4, Name: "p4.exe", UtilPct: 50, Engine: "3D"},
 		{PID: 5, Name: "p5.exe", UtilPct: 20, Engine: "3D"},
+		{PID: 6, Name: "p6.exe", UtilPct: 10, Engine: "3D"},
 	}
 	if got := topGPUProcesses(processes, engines, memory); !slices.Equal(got, want) {
 		t.Fatalf("top GPU processes = %+v, want %+v", got, want)
@@ -103,7 +104,7 @@ func TestProcessCPUDeltas(t *testing.T) {
 		cpu: func(context.Context) ([]processCPU, error) { return processes, nil },
 	}
 	first, err := sampler.sample(t.Context())
-	if err != nil || first.Total != 6 || len(first.CPU) != 5 {
+	if err != nil || first.Total != 6 || len(first.CPU) != 6 {
 		t.Fatalf("first sample = %+v, err = %v", first, err)
 	}
 	for _, proc := range first.CPU {
@@ -122,11 +123,11 @@ func TestProcessCPUDeltas(t *testing.T) {
 		fakeProcess(7, "just-started.exe", 2, 10*time.Second),
 	}
 	next, err := sampler.sample(t.Context())
-	if err != nil || next.Total != 6 || len(next.CPU) != 5 {
+	if err != nil || next.Total != 6 || len(next.CPU) != 6 {
 		t.Fatalf("second sample = %+v, err = %v", next, err)
 	}
-	wantPID := []uint32{2, 1, 4, 5, 6}
-	wantPct := []float64{25, 6.25, 0, 0, 0}
+	wantPID := []uint32{2, 1, 4, 5, 6, 7}
+	wantPct := []float64{25, 6.25, 0, 0, 0, 0}
 	for i, p := range next.CPU {
 		if p.PID != wantPID[i] || p.CPUPct != wantPct[i] || p.MemBytes != 1234 || p.Threads != 3 {
 			t.Errorf("entry %d = %+v, want PID %d at %g%% with working set and thread count", i, p, wantPID[i], wantPct[i])

@@ -182,11 +182,60 @@ func (m *Model) focusBox(name string, w, h int) []string {
 // block is one section of a panel. Sections get their minimum rows in
 // priority order (lower first), the ones that do not fit are left out, and the
 // rows left over go to blank lines between sections and then to sections that
-// want more, again by priority.
+// want more.
+//
+// Growth is ordered separately from the drop order: prio says which section is
+// dropped first when the panel is too small, grow says which section grows
+// first when there are rows to spare (0 means "use prio"). A section grows to
+// its soft want in stage one and its full want in stage two, so a medium panel
+// gives every section a useful amount before any section takes all it wants. A
+// fill block takes what is left after every section has what it wants, so a
+// panel whose sections are all satisfied does not end in a run of blank rows.
 type block struct {
 	min, want, prio int
-	render          func(rows int) []string
+	grow            int
+	soft            int // stage-one target; 0 means "same as want"
+	fill            bool
+	// whole means the section only looks different at its full want (the
+	// core bars), so in stage two it takes all of it or nothing.
+	whole  bool
+	render func(rows int) []string
 }
+
+// growKeys is how many growth orders stackBlocks tells apart.
+const growKeys = 10
+
+// Growth order of the focus panel sections: the load headline first, then the
+// section right under it, and so on. The numbers only order sections of one
+// panel, where the CPU and GPU panels give their middle rows to different
+// sections.
+const (
+	growHero    = 1 + iota // the big load number with its bar
+	growUnder              // cpu stats, gpu vram
+	growDetail             // gpu stats
+	growHistory            // the history graphs, up to their cap
+	growCores              // cpu core bars
+	growProcs              // the process tables
+)
+
+// growKey is the growth order of b: its grow field, or its prio when unset.
+func (b block) growKey() int {
+	if b.grow > 0 {
+		return b.grow
+	}
+	return b.prio
+}
+
+// softWant is the stage-one target: soft when set, the full want otherwise.
+func (b block) softWant() int {
+	if b.soft > 0 {
+		return min(b.soft, b.want)
+	}
+	return b.want
+}
+
+// fullWant is the stage-two target.
+func (b block) fullWant() int { return b.want }
 
 func stackBlocks(blocks []block, h int) []string {
 	size := make([]int, len(blocks))
@@ -209,26 +258,59 @@ func stackBlocks(blocks []block, h int) []string {
 		size[worst] = 0
 		kept--
 	}
-	grow := func(prio int, only bool) {
-		for p := 0; p <= 9; p++ {
-			if only && p != prio {
-				continue
-			}
+	// grow hands spare rows to the sections of one growth order, in block
+	// order, up to the target the caller names.
+	grow := func(first, last int, target func(block) int) {
+		for key := first; key <= last; key++ {
 			for i, b := range blocks {
-				if size[i] > 0 && b.prio == p && size[i] < b.want && used < h {
-					add := min(b.want-size[i], h-used)
+				if size[i] > 0 && b.growKey() == key && size[i] < target(b) && used < h {
+					if b.whole && target(b)-size[i] > h-used {
+						continue
+					}
+					add := min(target(b)-size[i], h-used)
 					size[i] += add
 					used += add
 				}
 			}
 		}
 	}
-	grow(0, true)
+	// The first growth section fills to its stage-one target before the gaps
+	// are reserved, so a panel that is short of rows keeps a complete
+	// headline.
+	head := -1
+	for i, b := range blocks {
+		if size[i] > 0 && (head < 0 || b.growKey() < head) {
+			head = b.growKey()
+		}
+	}
+	if head >= 0 {
+		grow(head, head, block.softWant)
+	}
 	gaps := kept > 1 && used+kept-1 <= h
 	if gaps {
 		used += kept - 1
 	}
-	grow(0, false)
+	if head >= 0 {
+		grow(head, growKeys-1, block.softWant) // stage one
+		grow(head, growKeys-1, block.fullWant) // stage two
+	}
+	// Whatever is left after every section has what it wants goes to the fill
+	// sections, split evenly between them.
+	if used < h {
+		var fills []int
+		for i, b := range blocks {
+			if size[i] > 0 && b.fill {
+				fills = append(fills, i)
+			}
+		}
+		left := h - used
+		for k, i := range fills {
+			add := left / (len(fills) - k)
+			size[i] += add
+			used += add
+			left -= add
+		}
+	}
 
 	lines := make([]string, 0, h)
 	first := true
@@ -252,6 +334,12 @@ func stackBlocks(blocks []block, h int) []string {
 // lineBlock is a section of fixed lines.
 func lineBlock(prio int, lines ...string) block {
 	return block{min: len(lines), want: len(lines), prio: prio, render: func(int) []string { return lines }}
+}
+
+// withGrow returns b grown in the given order.
+func withGrow(b block, grow int) block {
+	b.grow = grow
+	return b
 }
 
 // elastic is the "as much as there is" size of a history graph.
@@ -282,8 +370,8 @@ func (m *Model) focusCPU(w, h int) []string {
 	}
 	blocks := []block{
 		m.heroBlock(cpu.TotalPct, m.th.Accent, m.th.CPU, peak, w),
-		m.statBlock(3, stats, w),
-		m.historyBlock(history, m.th.CPU, w),
+		withGrow(m.statBlock(3, stats, w), growUnder),
+		m.historyBlock(history, m.th.CPU, w, h),
 		m.coresBlock(cpu.PerCorePct, w),
 		m.procBlock(m.cpuProcTable(w)),
 	}
@@ -293,6 +381,7 @@ func (m *Model) focusCPU(w, h int) []string {
 func (m *Model) focusGPU(g metrics.GPU, w, h int) []string {
 	series := m.hist.gpus[keyOf(g)]
 	history := ringValues(series.util)
+	vram := ringValues(series.vram)
 	var peak string
 	if p, _, ok := historyStats(history, w); ok {
 		peak = "peak " + percent(p)
@@ -322,8 +411,8 @@ func (m *Model) focusGPU(g metrics.GPU, w, h int) []string {
 	blocks := []block{
 		m.heroBlock(g.UtilPct, m.th.Accent2, m.th.GPU, peak, w),
 		m.vramBlock(g, w),
-		m.statBlock(3, stats, w),
-		m.historyBlock(history, m.th.GPU, w),
+		withGrow(m.statBlock(3, stats, w), growDetail),
+		m.gpuHistoryBlock(history, vram, g.MemTotal > 0, w, h),
 		m.procBlock(m.gpuProcTable(w)),
 	}
 	return stackBlocks(blocks, h)
@@ -332,7 +421,7 @@ func (m *Model) focusGPU(g metrics.GPU, w, h int) []string {
 // heroBlock is the load headline: a big number with a bar beside it, or one
 // line when there is no room for the big number.
 func (m *Model) heroBlock(pct float64, accent color.Color, grad []color.Color, note string, w int) block {
-	return block{min: 1, want: widgets.DigitRows, prio: 0, render: func(rows int) []string {
+	return block{min: 1, want: widgets.DigitRows, prio: 0, grow: growHero, render: func(rows int) []string {
 		if rows >= widgets.DigitRows && w >= heroBigMinWidth {
 			num := digits(pct, accent, widgets.DigitRows)
 			bw := w - heroWidth - 2
@@ -366,12 +455,12 @@ func (m *Model) vramBlock(g metrics.GPU, w int) block {
 	lw := max(heroWidth, width(value))
 	bw := w - lw - 2
 	if bw < 8 {
-		return lineBlock(1, colored(m.th.Dim, "vram ")+value+colored(m.th.Dim, " "+percent(pct)))
+		return withGrow(lineBlock(1, colored(m.th.Dim, "vram ")+value+colored(m.th.Dim, " "+percent(pct))), growUnder)
 	}
-	return lineBlock(1,
+	return withGrow(lineBlock(1,
 		fit(colored(m.th.Dim, "vram"), lw)+"  "+splitLine(colored(m.th.Dim, percent(pct)+" used"), colored(m.th.Dim, gbText(free)+" free"), bw),
 		fit(value, lw)+"  "+widgets.LineMeter(bw, pct, m.th.VRAM, m.th),
-	)
+	), growUnder)
 }
 
 // gbPair writes used and total sharing one unit: "2.9 / 8.0 GB", with the
@@ -428,10 +517,15 @@ func (m *Model) statBlock(prio int, stats []stat, w int) block {
 	return lineBlock(prio, labels.String(), values.String())
 }
 
-// historyBlock is a labeled block graph that takes the rows nobody else wants.
-// It draws one sample per cell.
-func (m *Model) historyBlock(values []float64, grad []color.Color, w int) block {
-	return block{min: 2, want: elastic, prio: 2, render: func(rows int) []string {
+// clamp bounds v to lo..hi.
+func clamp(v, lo, hi int) int { return min(max(v, lo), hi) }
+
+// historyBlock is a labeled block graph. Its want is capped at a quarter of
+// the panel (at least six rows, never more than fourteen), and it is the fill
+// block: whatever rows the process table cannot use come back to it.
+func (m *Model) historyBlock(values []float64, grad []color.Color, w, panelH int) block {
+	want := clamp(panelH/4, 6, 14)
+	return block{min: 2, soft: want, want: want, prio: 2, grow: growHistory, fill: true, render: func(rows int) []string {
 		span := m.hist.span(w, m.interval)
 		label := splitLine(colored(m.th.Dim, "history"), colored(m.th.Dim, focusTimeAxis(span)), w)
 		graph := strings.Split(widgets.BlockGraph(values, w, rows-1, 100, grad), "\n")
@@ -439,45 +533,131 @@ func (m *Model) historyBlock(values []float64, grad []color.Color, w int) block 
 	}}
 }
 
-// coresBlock shows the load of every logical core as a number, colored by
-// how busy it is.
-func (m *Model) coresBlock(values []float64, w int) block {
-	const cellW = 4
-	n := len(values)
-	if n == 0 || w < 2*cellW {
-		return block{}
-	}
-	cols := min(n, w/cellW)
-	rows := (n + cols - 1) / cols
-	cols = (n + rows - 1) / rows // balance the rows
-	lines := []string{splitLine(colored(m.th.Dim, "cores"), colored(m.th.Dim, fmt.Sprintf("%d threads", n)), w)}
-	for start := 0; start < n; start += cols {
-		var row strings.Builder
-		for _, v := range values[start:min(start+cols, n)] {
-			if math.IsNaN(v) || v < 0 {
-				row.WriteString(colored(m.th.Dim, "   –"))
-				continue
-			}
-			text := padLeft(strconv.Itoa(int(math.Round(min(v, 100)))), cellW)
-			c := widgets.HeatColor(m.th, v/100)
-			if v < 10 {
-				c = m.th.Dim
-			}
-			row.WriteString(colored(c, text))
+// gpuHistoryBlock is historyBlock for the GPU panel: once it is tall enough it
+// splits into a utilization graph and a VRAM graph below it.
+func (m *Model) gpuHistoryBlock(util, vram []float64, hasVRAM bool, w, panelH int) block {
+	want := clamp(panelH/4, 6, 14)
+	return block{min: 2, soft: want, want: want, prio: 2, grow: growHistory, fill: true, render: func(rows int) []string {
+		span := m.hist.span(w, m.interval)
+		label := splitLine(colored(m.th.Dim, "history"), colored(m.th.Dim, focusTimeAxis(span)), w)
+		if rows < 10 || !hasVRAM {
+			graph := strings.Split(widgets.BlockGraph(util, w, rows-1, 100, m.th.GPU), "\n")
+			return append([]string{label}, graph...)
 		}
-		lines = append(lines, row.String())
-	}
-	return lineBlock(4, lines...)
+		uRows := max(2, rows*3/5)
+		vRows := rows - uRows
+		lines := []string{label}
+		lines = append(lines, strings.Split(widgets.BlockGraph(util, w, uRows-1, 100, m.th.GPU), "\n")...)
+		lines = append(lines, splitLine(colored(m.th.Dim, "vram history"), "", w))
+		lines = append(lines, strings.Split(widgets.BlockGraph(vram, w, vRows-1, 100, m.th.VRAM), "\n")...)
+		return lines
+	}}
 }
 
-// procBlock shows a header and the busiest processes: at least two, up to
-// eight.
+// compactCoreCell is the width of one number cell in the compact core grid.
+const compactCoreCell = 4
+
+// barsCoreCell is the narrowest a per-core bar cell may be, and barsCoreGap is
+// the blank run between two cells.
+const (
+	barsCoreCell = 22
+	barsCoreGap  = 2
+)
+
+// coresBlock shows the load of every logical core. Given few rows it draws the
+// compact number grid (its minimum); given enough rows and width it draws one
+// small bar per core.
+func (m *Model) coresBlock(values []float64, w int) block {
+	n := len(values)
+	if n == 0 || w < 2*compactCoreCell {
+		return block{}
+	}
+	header := func() string {
+		return splitLine(colored(m.th.Dim, "cores"), colored(m.th.Dim, fmt.Sprintf("%d threads", n)), w)
+	}
+	compactCols := min(n, w/compactCoreCell)
+	compactRows := (n + compactCols - 1) / compactCols
+	compactCols = (n + compactRows - 1) / compactRows // balance the rows
+	compact := func() []string {
+		lines := []string{header()}
+		for start := 0; start < n; start += compactCols {
+			var row strings.Builder
+			for _, v := range values[start:min(start+compactCols, n)] {
+				if math.IsNaN(v) || v < 0 {
+					row.WriteString(colored(m.th.Dim, "   –"))
+					continue
+				}
+				text := padLeft(strconv.Itoa(int(math.Round(min(v, 100)))), compactCoreCell)
+				c := widgets.HeatColor(m.th, v/100)
+				if v < 10 {
+					c = m.th.Dim
+				}
+				row.WriteString(colored(c, text))
+			}
+			lines = append(lines, row.String())
+		}
+		return lines
+	}
+	minRows := 1 + compactRows
+
+	// Bars form: pick the most columns that keep a cell at least barsCoreCell
+	// wide, then drop to the compact grid if even one column cannot leave a
+	// meter of eight cells.
+	cols := min(n, (w+barsCoreGap)/(barsCoreCell+barsCoreGap))
+	if cols < 1 {
+		cols = 1
+	}
+	cellW := (w - barsCoreGap*(cols-1)) / cols
+	labelW := max(2, len(strconv.Itoa(n-1))) // digits of the highest core number
+	meterW := cellW - labelW - 6             // "c" + digits, space, meter, space, value (3)
+	barsRows := 1 + (n+cols-1)/cols
+	if meterW < 8 {
+		return block{min: minRows, soft: minRows, want: minRows, prio: 4, grow: growCores, render: func(int) []string { return compact() }}
+	}
+	bars := func() []string {
+		lines := []string{header()}
+		for start := 0; start < n; start += cols {
+			var row strings.Builder
+			for j := 0; j < cols && start+j < n; j++ {
+				if j > 0 {
+					row.WriteString(strings.Repeat(" ", barsCoreGap))
+				}
+				v := values[start+j]
+				row.WriteString(colored(m.th.Dim, fmt.Sprintf("c%0*d", labelW, start+j)))
+				row.WriteByte(' ')
+				row.WriteString(widgets.LineMeter(meterW, v, m.th.CPU, m.th))
+				row.WriteByte(' ')
+				val := "–"
+				c := m.th.Dim
+				if !math.IsNaN(v) && v >= 0 {
+					val = strconv.Itoa(int(math.Round(min(v, 100))))
+					c = widgets.HeatColor(m.th, v/100)
+					if v < 10 {
+						c = m.th.Dim
+					}
+				}
+				row.WriteString(colored(c, padLeft(val, 3)))
+			}
+			lines = append(lines, fit(row.String(), w))
+		}
+		return lines
+	}
+	return block{min: minRows, soft: minRows, want: barsRows, prio: 4, grow: growCores, whole: true, render: func(rows int) []string {
+		if rows >= barsRows {
+			return bars()
+		}
+		return compact()
+	}}
+}
+
+// procBlock shows a header and the busiest processes the snapshot has: at
+// least two rows, up to all of them.
 func (m *Model) procBlock(lines []string) block {
 	if len(lines) == 0 {
 		return block{}
 	}
 	want := len(lines)
-	return block{min: min(3, want), want: min(9, want), prio: 1, render: func(int) []string { return lines }}
+	return block{min: min(3, want), soft: min(want, 9), want: want, prio: 1, grow: growProcs, render: func(int) []string { return lines }}
 }
 
 // column is one column of a process table.
@@ -533,8 +713,8 @@ func (m *Model) cpuProcTable(w int) []string {
 	if len(ps) == 0 {
 		return []string{colored(m.th.Dim, "process …")}
 	}
-	rows := make([][]string, 0, 8)
-	for _, p := range ps[:min(len(ps), 8)] {
+	rows := make([][]string, 0, len(ps))
+	for _, p := range ps {
 		thr := ""
 		if p.Threads > 0 {
 			thr = strconv.Itoa(p.Threads)
@@ -543,10 +723,10 @@ func (m *Model) cpuProcTable(w int) []string {
 		if p.MemBytes > 0 {
 			mem = widgets.HumanBytes(p.MemBytes)
 		}
-		rows = append(rows, []string{sanitizeText(p.Name), fmt.Sprintf("%.1f%%", p.CPUPct), mem, thr})
+		rows = append(rows, []string{sanitizeText(p.Name), fmt.Sprintf("%.1f%%", p.CPUPct), mem, thr, strconv.FormatUint(uint64(p.PID), 10)})
 	}
-	cols := []column{{"process", 0}, {"cpu", 6}, {"mem", 6}, {"thr", 4}}
-	return m.table(cols, rows, []color.Color{nil, m.th.Accent, nil, m.th.Dim}, w)
+	cols := []column{{"process", 0}, {"cpu", 6}, {"mem", 6}, {"thr", 4}, {"pid", 7}}
+	return m.table(cols, rows, []color.Color{nil, m.th.Accent, nil, m.th.Dim, m.th.Dim}, w)
 }
 
 func (m *Model) gpuProcTable(w int) []string {
@@ -554,16 +734,16 @@ func (m *Model) gpuProcTable(w int) []string {
 	if len(ps) == 0 {
 		return []string{colored(m.th.Dim, "process …")}
 	}
-	rows := make([][]string, 0, 8)
-	for _, p := range ps[:min(len(ps), 8)] {
+	rows := make([][]string, 0, len(ps))
+	for _, p := range ps {
 		vram := ""
 		if p.VRAMBytes > 0 {
 			vram = widgets.HumanBytes(p.VRAMBytes)
 		}
-		rows = append(rows, []string{sanitizeText(p.Name), percent(p.UtilPct), vram, sanitizeText(p.Engine)})
+		rows = append(rows, []string{sanitizeText(p.Name), percent(p.UtilPct), vram, sanitizeText(p.Engine), strconv.FormatUint(uint64(p.PID), 10)})
 	}
-	cols := []column{{"process", 0}, {"gpu", 4}, {"vram", 6}, {"engine", 8}}
-	return m.table(cols, rows, []color.Color{nil, m.th.Accent2, widgets.Gradient(m.th.VRAM, 1), m.th.Dim}, w)
+	cols := []column{{"process", 0}, {"gpu", 4}, {"vram", 6}, {"engine", 8}, {"pid", 7}}
+	return m.table(cols, rows, []color.Color{nil, m.th.Accent2, widgets.Gradient(m.th.VRAM, 1), m.th.Dim, m.th.Dim}, w)
 }
 
 func (m *Model) focusMem(w, h int) []string {

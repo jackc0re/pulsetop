@@ -19,7 +19,9 @@ const (
 	// interval, so without it the gate would just miss every other tick and
 	// the lists would refresh every two seconds.
 	processSampleSlack = processSampleInterval / 4
-	topProcessCount    = 5
+	// topProcessCount is how many of the busiest processes the collector keeps:
+	// enough to fill a tall focus panel, which is the deepest process table.
+	topProcessCount = 32
 )
 
 type processCPU struct {
