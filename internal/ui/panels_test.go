@@ -137,13 +137,13 @@ func TestDiskRowsDropFreeSpaceFirst(t *testing.T) {
 	if strings.Contains(narrow, "NTFS") || strings.Contains(narrow, "free") {
 		t.Errorf("at 31 cells only the mount point and the sizes fit:\n%s", narrow)
 	}
-	if !strings.Contains(narrow, "■") {
+	if !strings.Contains(narrow, "━") {
 		t.Errorf("the meter must survive at 31 cells:\n%s", narrow)
 	}
 
 	// Below the meter's minimum the numbers alone are printed, never nothing.
 	tiny := plain(strings.Join(m.diskRows(18, 6), "\n"))
-	if strings.Contains(tiny, "■") {
+	if strings.Contains(tiny, "━") {
 		t.Errorf("at 18 cells there is no room for a meter:\n%s", tiny)
 	}
 	if !strings.Contains(tiny, "C:") {

@@ -16,16 +16,25 @@ func percent(p float64) string { return strings.TrimSpace(widgets.Percent(p)) }
 
 func bold(s string) string { return "\x1b[1m" + s + "\x1b[22m" }
 
+// digits renders a percentage DigitRows rows tall, with the percent sign as
+// ordinary text on the bottom row, or as one bold line when rows is smaller.
+// Every big line is digitsWidth(p) cells wide.
 func digits(p float64, accent color.Color, rows int) []string {
-	value := percent(p)
-	switch rows {
-	case widgets.BigDigitsRows:
-		return strings.Split(widgets.BigDigits(value, accent), "\n")
-	case widgets.BigDigitsCompactRows:
-		return strings.Split(widgets.BigDigitsCompact(value, accent), "\n")
-	default:
-		return []string{colored(accent, bold(value))}
+	if rows < widgets.DigitRows {
+		return []string{colored(accent, bold(percent(p)))}
 	}
+	lines := strings.Split(widgets.Digits(strings.TrimSuffix(percent(p), "%"), accent), "\n")
+	last := len(lines) - 1
+	for i := range lines[:last] {
+		lines[i] += "  "
+	}
+	lines[last] += " " + colored(accent, bold("%"))
+	return lines
+}
+
+// digitsWidth is the width of the big lines digits returns.
+func digitsWidth(p float64) int {
+	return widgets.DigitsWidth(strings.TrimSuffix(percent(p), "%")) + 2
 }
 
 func capacity(used, total uint64) string {

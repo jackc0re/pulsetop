@@ -215,8 +215,11 @@ func TestDashboardNetUsesSelectedAdapter(t *testing.T) {
 
 func TestFocusNetSessionSummaryUsesArrows(t *testing.T) {
 	m := newTestModel(testSnapshot(), 160, 50)
-	rows := m.focusNet(60)
-	if got := plain(rows[2]); got != "Ethernet · session ↓ 4.0G ↑ 812M" {
+	info, rows := m.focusNet(60, 6)
+	if info != "‹ Ethernet ›" {
+		t.Errorf("net panel info %q, want the adapter between cycling arrows", info)
+	}
+	if got := plain(rows[len(rows)-1]); got != "session ↓ 4.0G ↑ 812M" {
 		t.Errorf("net session summary %q, want both direction arrows", got)
 	}
 }

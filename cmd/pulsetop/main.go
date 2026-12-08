@@ -22,7 +22,7 @@ import (
 )
 
 // version is what -version prints.
-const version = "0.3.0"
+const version = "0.4.0"
 
 // The refresh interval is clamped to the range the +/- keys walk through, so a
 // hand-typed -refresh can never ask for more than the collectors can deliver.

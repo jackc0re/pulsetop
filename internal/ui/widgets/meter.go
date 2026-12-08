@@ -67,3 +67,9 @@ func meter(width int, pct float64, grad []color.Color, th Theme, full, empty str
 	st.reset()
 	return sb.String()
 }
+
+// LineMeter is Meter drawn as a thin line: filled cells "━" along grad, empty
+// cells "━" in th.Muted.
+func LineMeter(width int, pct float64, grad []color.Color, th Theme) string {
+	return meter(width, pct, grad, th, "━", "━")
+}

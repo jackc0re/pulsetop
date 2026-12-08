@@ -6,7 +6,7 @@ A minimal, fast system monitor for the terminal, in the spirit of btop, built wi
 Shows CPU usage (total and per core) and temperatures, GPU usage, temperature, VRAM, power and clocks,
 memory and pagefile, network up/down graphs per adapter, disk space and throughput, and top CPU and GPU processes.
 
-![pulsetop's focus layout with the terminal theme: big CPU and GPU load digits, a mirrored CPU/GPU history graph, top processes, and memory, disk and network strips](docs/terminal-theme-focus.png)
+![pulsetop's focus layout with the terminal theme (screenshot from 0.3.0, before the panel redesign)](docs/terminal-theme-focus.png)
 
 <details>
 <summary>Dashboard layout (press <code>m</code>)</summary>
@@ -84,8 +84,10 @@ permanent (useful on Windows Terminal before 1.22, which cannot restore its colo
 
 ## Layouts
 
-- **Focus (default)** shows large CPU and GPU percentages above a single mirrored history graph, with
-  busy processes, per-core activity, and a compact memory, disk and network strip below it.
+- **Focus (default)** gives every device one panel that holds everything about it. CPU and GPU sit
+  side by side: a large load number and bar, clocks, temperatures and power, a history graph and the
+  device's own busiest processes. The CPU panel adds per-core loads; the GPU panel shows VRAM in GB
+  next to the load, and each GPU process's VRAM. Memory, storage and network sit in a row below.
 - **Dashboard** uses framed CPU, GPU, memory, disk and network panels with more detailed readings.
   Hidden panels give their space to the others. Both layouts adapt to terminal size.
 
@@ -140,6 +142,6 @@ pulsetop -dump 3   # print 3 rendered frames (120x40) with the real collectors, 
 
 Layout: `cmd/pulsetop` (flags, wiring), `internal/metrics` (snapshot types, ring buffer),
 `internal/collect` (collectors and the hub that runs them), `internal/sensors` (LibreHardwareMonitor),
-`internal/ui` (Bubble Tea model, focus and dashboard layouts), `internal/ui/widgets` (braille graph, gradient meter,
-box, theme). See [PLAN.md](PLAN.md) for the design and what's next (Linux,
+`internal/ui` (Bubble Tea model, focus and dashboard layouts), `internal/ui/widgets` (braille and block graphs, meters,
+line digits, box, theme). See [PLAN.md](PLAN.md) for the design and what's next (Linux,
 HWiNFO, AMD/Intel GPUs).

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc0re/pulsetop/internal/metrics"
-	"github.com/jackc0re/pulsetop/internal/ui/widgets"
 )
 
 func TestLayoutModesFit(t *testing.T) {
@@ -36,7 +35,7 @@ func TestLayoutModesFit(t *testing.T) {
 					if name == "no GPU" && strings.Contains(plain(frame), "gpu") {
 						t.Error("GPU readings displayed without a card")
 					}
-					if name == "no processes" && !strings.Contains(plain(frame), "top …") {
+					if f := plain(frame); name == "no processes" && !strings.Contains(f, "top …") && !strings.Contains(f, "process …") {
 						t.Error("missing the empty-process placeholder")
 					}
 					pressKey(m, "?")
@@ -51,26 +50,73 @@ func TestLayoutModesFit(t *testing.T) {
 	}
 }
 
-func TestFocusSectionsGiveSpaceToGraph(t *testing.T) {
+func TestFocusFitsEverySize(t *testing.T) {
 	for _, gpu := range []bool{false, true} {
-		for h := MinHeight; h <= 60; h++ {
-			plan := focusBudget(focusWidth(80, h), h, gpu)
-			if plan.graph < 4 {
-				t.Errorf("height %d with GPU %v only has %d graph rows", h, gpu, plan.graph)
+		for _, w := range []int{MinWidth, 80, 99, 100, 120, 200} {
+			for h := MinHeight; h <= 60; h++ {
+				snap := testSnapshot()
+				if !gpu {
+					snap.GPUs = nil
+				}
+				m := newTestModel(snap, w, h)
+				checkFrame(t, fmt.Sprintf("focus %dx%d gpu %v", w, h, gpu), m.View().Content, w, h)
 			}
-			snap := testSnapshot()
-			if !gpu {
-				snap.GPUs = nil
-			}
-			m := newTestModel(snap, 80, h)
-			checkFrame(t, "focus", m.View().Content, 80, h)
 		}
 	}
-	if plan := focusBudget(focusWidth(160, 50), 50, true); plan.digits != widgets.BigDigitsRows || !plan.identity || plan.strip != 3 {
-		t.Errorf("large focus layout lost detail: %+v", plan)
+}
+
+// Each device keeps its own readings in its own panel: VRAM in GB next to the
+// GPU load, processes under the device they use.
+func TestFocusGroupsReadingsByDevice(t *testing.T) {
+	m := newTestModel(testSnapshot(), 120, 40)
+	frame := plain(m.View().Content)
+	for _, text := range []string{"╭─ cpu", "╭─ gpu", "╭─ mem", "╭─ disks", "╭─ net", " GB", "vram", "used", "free", "history", "cores", "process", "chrome.exe"} {
+		if !strings.Contains(frame, text) {
+			t.Errorf("focus frame is missing %q", text)
+		}
 	}
-	if plan := focusBudget(focusWidth(80, 24), 24, true); plan.digits != widgets.BigDigitsCompactRows {
-		t.Errorf("small focus layout should use compact digits: %+v", plan)
+	rows := strings.Split(frame, "\n")
+	gpuCol := strings.Index(rows[1], "╭─ gpu")
+	if gpuCol >= 0 {
+		gpuCol = width(rows[1][:gpuCol])
+	} else {
+		t.Fatalf("cpu and gpu are not side by side: %q", rows[1])
+	}
+	for _, row := range rows {
+		if i := strings.Index(row, "vram"); i >= 0 && width(row[:i]) < gpuCol {
+			t.Errorf("vram reading outside the gpu panel: %q", row)
+		}
+	}
+	if !strings.Contains(frame, "┏━━┓") && !strings.Contains(frame, "╺━━┓") && !strings.Contains(frame, "╻  ╻") {
+		t.Error("a 120x40 terminal should show the big load numbers")
+	}
+}
+
+func TestStackBlocksDropsAndGrowsByPriority(t *testing.T) {
+	rows := func(s string) func(int) []string {
+		return func(n int) []string {
+			out := make([]string, n)
+			for i := range out {
+				out[i] = s
+			}
+			return out
+		}
+	}
+	blocks := []block{
+		{min: 1, want: 3, prio: 0, render: rows("hero")},
+		{min: 2, want: 2, prio: 3, render: rows("stat")},
+		{min: 2, want: elastic, prio: 2, render: rows("graph")},
+		{min: 3, want: 5, prio: 1, render: rows("proc")},
+	}
+	if got := stackBlocks(blocks, 6); strings.Join(got, ",") != "hero,graph,graph,proc,proc,proc" {
+		t.Errorf("short panel kept %q, want the stats dropped first", got)
+	}
+	got := stackBlocks(blocks, 20)
+	if len(got) != 20 || got[0] != "hero" || got[2] != "hero" || got[3] != "" {
+		t.Errorf("tall panel %q: want a full hero and gaps", got)
+	}
+	if n := strings.Count(strings.Join(got, ","), "proc"); n != 5 {
+		t.Errorf("processes got %d rows, want all 5 before the graph grows", n)
 	}
 }
 
@@ -154,7 +200,7 @@ func TestHistoryStatsAndFocusAxis(t *testing.T) {
 	if peak, avg, ok := historyStats([]float64{0, 0}, 2); !ok || peak != 0 || avg != 0 {
 		t.Error("zero-utilization samples should count")
 	}
-	if got := focusTimeAxis(256 * 250 * time.Millisecond); got != "-64s ····· now ▏" {
+	if got := focusTimeAxis(256 * 250 * time.Millisecond); got != "-64s ····· now" {
 		t.Errorf("128 graph cells, 250ms: %q", got)
 	}
 	for d, want := range map[time.Duration]string{
@@ -170,13 +216,13 @@ func TestHistoryStatsAndFocusAxis(t *testing.T) {
 	m.SetSize(160, 50) // 138 graph cells or 276 samples
 	m.hist.cpu.Push(73.0)
 	m.hist.cpu.Push(17.0)
-	for _, text := range []string{"pulsetop v0.1.0", "peak 73%", "-69s ····· now", "gpu ↓", "top chrome.exe 14.2%"} {
+	for _, text := range []string{"pulsetop v0.1.0", "peak 73%", "-19s ····· now", "chrome.exe", "14.2%"} {
 		if !strings.Contains(plain(m.View().Content), text) {
 			t.Errorf("focus frame is missing %q", text)
 		}
 	}
 	pressKey(m, "-")
-	if !strings.Contains(plain(m.View().Content), "-2m18s ····· now") {
+	if !strings.Contains(plain(m.View().Content), "-38s ····· now") {
 		t.Error("changing the interval did not update the focus time axis")
 	}
 	pressKey(m, "m")
@@ -197,18 +243,18 @@ func TestFocusTimeAxisFollowsSamples(t *testing.T) {
 	for i := range 2 * w {
 		m.hist.times.Push(start.Add(time.Duration(i) * 250 * time.Millisecond))
 	}
-	if got := spanText(m.graphSpan(w)); got != "69s" {
+	if got := spanText(m.hist.span(2*w, m.interval)); got != "69s" {
 		t.Fatalf("full 250ms history spans %s, want 69s", got)
 	}
 	pressKey(m, "-")
-	if got := spanText(m.graphSpan(w)); got != "69s" {
+	if got := spanText(m.hist.span(2*w, m.interval)); got != "69s" {
 		t.Errorf("right after the interval change the span is %s, want still 69s", got)
 	}
 	last := start.Add(time.Duration(2*w-1) * 250 * time.Millisecond)
 	for i := range w { // half the graph is now 500ms samples
 		m.hist.times.Push(last.Add(time.Duration(i+1) * 500 * time.Millisecond))
 	}
-	if got := spanText(m.graphSpan(w)); got != "104s" {
+	if got := spanText(m.hist.span(2*w, m.interval)); got != "104s" {
 		t.Errorf("half 250ms, half 500ms samples span %s, want 104s", got)
 	}
 	empty := NewWithOptions(&fakeSource{snap: testSnapshot(), interval: time.Second}, Options{})

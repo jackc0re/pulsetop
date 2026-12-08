@@ -128,7 +128,7 @@ func barLine(label, sep string, pct float64, suffix string, grad []color.Color, 
 	if bar < minBar {
 		return head + tail
 	}
-	return head + widgets.Meter(bar, pct, grad, th) + sep + tail
+	return head + widgets.LineMeter(bar, pct, grad, th) + sep + tail
 }
 
 // minBar is the shortest meter worth drawing; below it the numbers alone read
