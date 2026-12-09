@@ -91,9 +91,8 @@ func TestFocusTallTerminalGrowsProcessesAndCoreBars(t *testing.T) {
 	m := newTestModel(manyCPUProcs(32), 250, 70)
 	checkFrame(t, "tall cpu", m.View().Content, 250, 70)
 
-	// The CPU panel of a 250x70 terminal with no GPU is 246 cells wide and 58
-	// cells tall (248 - 2 for the frame, 60 - 2 for the box).
-	cpu := m.focusCPU(246, 58)
+	// The CPU panel of a 250x70 terminal with no GPU has 246x57 content cells.
+	cpu := m.focusCPU(246, 57)
 	text := plain(strings.Join(cpu, "\n"))
 
 	procRows := 0
@@ -131,16 +130,11 @@ func TestFocusTallTerminalGrowsProcessesAndCoreBars(t *testing.T) {
 	}
 }
 
-// TestFocusTallTerminalFewProcsStillFills checks that a tall panel with only
-// two processes fills its whole height: the history graph takes the rows the
-// process table does not use.
-// TestFocusTallTerminalGPUShowsVRAMHistory checks that a tall GPU panel splits
-// its history block into a utilization graph and a VRAM graph.
-func TestFocusTallTerminalGPUShowsVRAMHistory(t *testing.T) {
+func TestFocusTallTerminalGPUShowsOnlyUtilizationHistory(t *testing.T) {
 	m := newTestModel(testSnapshot(), 250, 70)
 	checkFrame(t, "tall gpu", m.View().Content, 250, 70)
-	if !strings.Contains(plain(m.View().Content), "vram history") {
-		t.Error("tall GPU panel is missing the VRAM history graph")
+	if got := plain(strings.Join(m.focusGPU(m.snap.GPUs[0], 122, 57), "\n")); strings.Count(got, "history") != 1 || strings.Contains(got, "vram history") {
+		t.Error("tall GPU panel should show one utilization history graph")
 	}
 }
 
@@ -152,9 +146,9 @@ func TestFocusTallTerminalFewProcsStillFills(t *testing.T) {
 	m := newTestModel(snap, 250, 70)
 	checkFrame(t, "tall few procs", m.View().Content, 250, 70)
 
-	cpu := m.focusCPU(246, 58)
-	if len(cpu) != 58 {
-		t.Fatalf("CPU panel is %d rows, want the full 58", len(cpu))
+	cpu := m.focusCPU(246, 57)
+	if len(cpu) != 57 {
+		t.Fatalf("CPU panel is %d rows, want the full 57", len(cpu))
 	}
 	if strings.TrimSpace(cpu[len(cpu)-1]) == "" {
 		t.Error("CPU panel ends in a blank row")
@@ -182,15 +176,14 @@ func TestStackBlocksSoftWantStages(t *testing.T) {
 }
 
 // TestFocusMediumTerminalKeepsProcesses checks that a 120x40 terminal keeps at
-// least eight process rows, uses the compact core grid (not the bars) and a
+// least seven process rows below the gauges, uses the compact core grid, and draws a
 // history graph of at least five rows.
 func TestFocusMediumTerminalKeepsProcesses(t *testing.T) {
 	m := newTestModel(manyCPUProcs(32), 120, 40)
 	checkFrame(t, "medium cpu", m.View().Content, 120, 40)
 
-	// The CPU panel of a 120x40 terminal with no GPU is 116 cells wide and 28
-	// cells tall (118 - 2 for the frame, 30 - 2 for the box).
-	cpu := m.focusCPU(116, 28)
+	// The CPU panel of a 120x40 terminal with no GPU has 116x27 content cells.
+	cpu := m.focusCPU(116, 27)
 	text := plain(strings.Join(cpu, "\n"))
 
 	procRows := 0
@@ -199,8 +192,8 @@ func TestFocusMediumTerminalKeepsProcesses(t *testing.T) {
 			procRows++
 		}
 	}
-	if procRows < 8 {
-		t.Errorf("only %d process rows shown, want at least 8", procRows)
+	if procRows < 7 {
+		t.Errorf("only %d process rows shown, want at least 7", procRows)
 	}
 	if strings.Contains(text, "c00") {
 		t.Error("compact core grid expected, but per-core bars appeared")
@@ -294,15 +287,5 @@ func TestFocusCoreBarsWideLabelsFit(t *testing.T) {
 	text := plain(strings.Join(block.render(block.want), "\n"))
 	if !strings.Contains(text, "c101") || strings.Count(text, " 100") < 102 {
 		t.Errorf("wide core labels clipped the values:\n%s", text)
-	}
-}
-
-func TestFocusGPUNoVRAMNoSplit(t *testing.T) {
-	snap := testSnapshot()
-	snap.GPUs[0].MemTotal = 0
-	snap.GPUs[0].MemUsed = 0
-	m := newTestModel(snap, 250, 70)
-	if strings.Contains(plain(m.View().Content), "vram history") {
-		t.Error("GPU without VRAM data shows an empty vram history graph")
 	}
 }
