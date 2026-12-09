@@ -24,14 +24,18 @@ var lineDigits = [10][DigitRows]string{
 	{"┏━━┓", "┗━━┫", "╺━━┛"}, // 9
 }
 
-// glyphRows returns the rows of one character: digits, a period and a space.
-// Anything else is drawn as a space.
+// glyphRows supports the characters used in numeric readouts. Anything else
+// is drawn as a space.
 func glyphRows(r rune) [DigitRows]string {
 	switch {
 	case r >= '0' && r <= '9':
 		return lineDigits[r-'0']
 	case r == '.':
 		return [DigitRows]string{" ", " ", "╸"}
+	case r == '°':
+		return [DigitRows]string{"┏┓", "┗┛", "  "}
+	case r == '-':
+		return [DigitRows]string{"    ", "╺━━╸", "    "}
 	default:
 		return [DigitRows]string{"  ", "  ", "  "}
 	}

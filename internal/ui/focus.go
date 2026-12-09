@@ -115,7 +115,11 @@ func (m *Model) focusBottomHeight(body int) int {
 	if body < 14 {
 		return 0
 	}
-	content := min(max(5, len(m.snap.Disks)), 8)
+	minContent := 5
+	if body >= 30 {
+		minContent = 7
+	}
+	content := min(max(minContent, len(m.snap.Disks)), 8)
 	return min(content+2, max(4, body/3))
 }
 
@@ -210,7 +214,7 @@ const growKeys = 10
 // panel, where the CPU and GPU panels give their middle rows to different
 // sections.
 const (
-	growHero    = 1 + iota // the big load number with its bar
+	growHero    = 1 + iota // the gauge row or load headline
 	growUnder              // cpu stats, gpu vram
 	growDetail             // gpu stats
 	growHistory            // the history graphs, up to their cap
@@ -238,6 +242,13 @@ func (b block) softWant() int {
 func (b block) fullWant() int { return b.want }
 
 func stackBlocks(blocks []block, h int) []string {
+	size, gaps := sizeBlocks(blocks, h)
+	return renderBlocks(blocks, size, gaps, h)
+}
+
+// sizeBlocks allocates rows before rendering so a panel can choose a compact
+// arrangement based on the space its headline actually gets.
+func sizeBlocks(blocks []block, h int) ([]int, bool) {
 	size := make([]int, len(blocks))
 	used, kept := 0, 0
 	for i, b := range blocks {
@@ -311,7 +322,10 @@ func stackBlocks(blocks []block, h int) []string {
 			left -= add
 		}
 	}
+	return size, gaps
+}
 
+func renderBlocks(blocks []block, size []int, gaps bool, h int) []string {
 	lines := make([]string, 0, h)
 	first := true
 	for i, b := range blocks {
@@ -348,71 +362,160 @@ const elastic = 1 << 10
 func (m *Model) focusCPU(w, h int) []string {
 	cpu := m.snap.CPU
 	history := ringValues(m.hist.cpu)
-	var peak string
+	load := percentGauge("load", cpu.TotalPct, m.th.Accent, m.th.CPU)
 	if p, avg, ok := historyStats(history, w); ok {
-		peak = "peak " + percent(p) + separator + "avg " + percent(avg)
-	}
-	var stats []stat
-	if clock := cpuClock(cpu); clock != "" {
-		stats = append(stats, stat{"clock", boldNumber(clock)})
+		load.shortNote = "peak " + percent(p)
+		load.note = load.shortNote + separator + "avg " + percent(avg)
 	}
 	temps := m.cpuTemps()
+	temp := m.tempGauge(math.NaN(), "")
+	var ccdTemps []metrics.TempReading
 	if len(temps) > 0 {
-		stats = append(stats, stat{"temp " + sanitizeText(temps[0].Label), m.temperature("", temps[0].Celsius, 1)})
+		temp = m.tempGauge(temps[0].Celsius, sanitizeText(temps[0].Label))
+		ccdTemps = temps[1:]
 	}
-	if len(temps) > 1 {
-		var labels, values []string
-		for _, t := range temps[1:min(len(temps), 4)] {
-			labels = append(labels, sanitizeText(t.Label))
-			values = append(values, m.temperature("", t.Celsius, 1))
+	var clock stat
+	if reading := cpuClock(cpu); reading != "" {
+		clock = stat{"clock", boldNumber(reading)}
+	}
+	widths := gridWidths(w, 3, gaugeGap)
+	headline := m.gaugeRow(widths, func(cw int) []string {
+		ccd := m.ccdStat(ccdTemps, 0)
+		return []string{
+			fit(colored(m.th.Dim, clock.label), cw),
+			fit(ellipsis(clock.value, cw), cw),
+			fit("", cw),
+			fit(colored(m.th.Dim, ellipsis(ccd.label, cw)), cw),
+			fit(ellipsis(ccd.value, cw), cw),
 		}
-		stats = append(stats, stat{strings.Join(labels, separator), strings.Join(values, colored(m.th.Dim, separator))})
+	}, load, temp)
+	threeColumns := headline.min > 0
+	if !threeColumns {
+		widths = gridWidths(w, 2, gaugeGap)
+		headline = m.gaugeRow(widths, nil, load, temp)
+	}
+	legacy := headline.min == 0
+	if legacy {
+		headline = m.heroBlock(cpu.TotalPct, m.th.Accent, m.th.CPU, load.note, w)
+		ccdTemps = ccdTemps[:min(len(ccdTemps), 3)]
 	}
 	blocks := []block{
-		m.heroBlock(cpu.TotalPct, m.th.Accent, m.th.CPU, peak, w),
-		withGrow(m.statBlock(3, stats, w), growUnder),
+		headline,
+		{}, // the separate stats row, needed only below a compact or narrower headline
 		m.historyBlock(history, m.th.CPU, w, h),
 		m.coresBlock(cpu.PerCorePct, w),
 		m.procBlock(m.cpuProcTable(w)),
 	}
+	if threeColumns {
+		size, gaps := sizeBlocks(blocks, h)
+		if size[0] == gaugeRows {
+			return renderBlocks(blocks, size, gaps, h)
+		}
+		// Keep the headline compact when reintroducing the separate stats row.
+		blocks[0].want = 1
+	}
+
+	var stats []stat
+	if clock.label != "" {
+		stats = append(stats, clock)
+	}
+	if legacy && len(temps) > 0 {
+		stats = append(stats, stat{"temp " + sanitizeText(temps[0].Label), m.temperature("", temps[0].Celsius, 1)})
+	}
+	if len(ccdTemps) > 0 {
+		stats = append(stats, m.ccdStat(ccdTemps, 1))
+	}
+	if !legacy && !threeColumns {
+		blocks[1] = withGrow(m.statColumns(3, stats, widths, gaugeGap), growUnder)
+	} else {
+		blocks[1] = withGrow(m.statBlock(3, stats, w), growUnder)
+	}
 	return stackBlocks(blocks, h)
 }
 
-func (m *Model) focusGPU(g metrics.GPU, w, h int) []string {
-	series := m.hist.gpus[keyOf(g)]
-	history := ringValues(series.util)
-	vram := ringValues(series.vram)
-	var peak string
-	if p, _, ok := historyStats(history, w); ok {
-		peak = "peak " + percent(p)
+func (m *Model) ccdStat(temps []metrics.TempReading, precision int) stat {
+	var labels, values []string
+	for _, t := range temps {
+		labels = append(labels, sanitizeText(t.Label))
+		values = append(values, m.temperature("", t.Celsius, precision))
 	}
-	var stats []stat
+	return stat{strings.Join(labels, separator), strings.Join(values, colored(m.th.Dim, separator))}
+}
+
+func (m *Model) focusGPU(g metrics.GPU, w, h int) []string {
+	history := ringValues(m.hist.gpus[keyOf(g)].util)
+	load := percentGauge("load", g.UtilPct, m.th.Accent2, m.th.GPU)
+	if p, _, ok := historyStats(history, w); ok {
+		load.note = "peak " + percent(p)
+	}
+	hot, hasHot := m.hotSpot()
+	gauges := []gauge{load}
+	if g.HasTemp {
+		var note string
+		if hasHot {
+			note = fmt.Sprintf("hot %.0f°", hot)
+		}
+		gauges = append(gauges, m.tempGauge(g.TempC, note))
+	}
+	withoutVRAM := len(gauges)
+	if g.MemTotal > 0 {
+		vram := capacityGauge("vram", g.MemUsed, g.MemTotal, vramPercent(g), m.th.VRAM)
+		vram.note = gbText(g.MemTotal-min(g.MemTotal, g.MemUsed)) + " free"
+		gauges = append(gauges, vram)
+	}
+	widths := gridWidths(w, 3, gaugeGap)
+	headline := m.gaugeRow(widths, nil, gauges...)
+	threeColumns := headline.min > 0
+	var vram block
+	if !threeColumns {
+		headline = m.gaugeRow(gridWidths(w, 2, gaugeGap), nil, gauges[:withoutVRAM]...)
+		vram = m.vramBlock(g, w)
+	}
+	hasTempGauge := headline.min > 0 && g.HasTemp
+	if headline.min == 0 {
+		headline = m.heroBlock(g.UtilPct, m.th.Accent2, m.th.GPU, load.note, w)
+	}
+	var clock, temperature, power stat
 	switch {
 	case g.ClockCoreMHz > 0 && g.ClockMemMHz > 0:
-		stats = append(stats, stat{"clock core · mem", bold(fmt.Sprintf("%.0f", g.ClockCoreMHz)) + fmt.Sprintf(" · %.0f MHz", g.ClockMemMHz)})
+		clock = stat{"clock core · mem", bold(fmt.Sprintf("%.0f", g.ClockCoreMHz)) + fmt.Sprintf(" · %.0f MHz", g.ClockMemMHz)}
 	case g.ClockCoreMHz > 0:
-		stats = append(stats, stat{"clock", bold(fmt.Sprintf("%.0f", g.ClockCoreMHz)) + " MHz"})
+		clock = stat{"clock", bold(fmt.Sprintf("%.0f", g.ClockCoreMHz)) + " MHz"}
 	}
-	if g.HasTemp {
+	if g.HasTemp && !hasTempGauge {
 		label, value := "temp", m.temperature("", g.TempC, 0)
-		if hot, ok := m.hotSpot(); ok {
+		if hasHot {
 			label += " · hot spot"
 			value += colored(m.th.Dim, separator) + m.temperature("", hot, 0)
 		}
-		stats = append(stats, stat{label, value})
+		temperature = stat{label, value}
+	} else if hasHot && !hasTempGauge {
+		temperature = stat{"hot spot", m.temperature("", hot, 0)}
 	}
 	if g.HasPower {
 		value := bold(fmt.Sprintf("%.0f", g.PowerW)) + " W"
 		if g.PowerLimitW > 0 {
 			value = bold(fmt.Sprintf("%.0f", g.PowerW)) + fmt.Sprintf(" / %.0f W", g.PowerLimitW)
 		}
-		stats = append(stats, stat{"power", value})
+		power = stat{"power", value}
+	}
+	var details block
+	if threeColumns {
+		details = m.statColumns(3, []stat{clock, power, temperature}, widths, gaugeGap)
+	} else {
+		var stats []stat
+		for _, s := range []stat{clock, temperature, power} {
+			if s.label != "" {
+				stats = append(stats, s)
+			}
+		}
+		details = m.statBlock(3, stats, w)
 	}
 	blocks := []block{
-		m.heroBlock(g.UtilPct, m.th.Accent2, m.th.GPU, peak, w),
-		m.vramBlock(g, w),
-		withGrow(m.statBlock(3, stats, w), growDetail),
-		m.gpuHistoryBlock(history, vram, g.MemTotal > 0, w, h),
+		headline,
+		vram,
+		withGrow(details, growDetail),
+		m.historyBlock(history, m.th.GPU, w, h),
 		m.procBlock(m.gpuProcTable(w)),
 	}
 	return stackBlocks(blocks, h)
@@ -463,23 +566,25 @@ func (m *Model) vramBlock(g metrics.GPU, w int) block {
 	), growUnder)
 }
 
+const gib = 1 << 30
+
+func gbNumber(n uint64) string { return fmt.Sprintf("%.1f", float64(n)/gib) }
+
 // gbPair writes used and total sharing one unit: "2.9 / 8.0 GB", with the
 // used amount bold.
 func gbPair(used, total uint64) string {
-	const gib = 1 << 30
 	if total < gib {
 		return bold(widgets.HumanBytes(used)) + " / " + widgets.HumanBytes(total)
 	}
-	return bold(fmt.Sprintf("%.1f", float64(used)/gib)) + fmt.Sprintf(" / %.1f GB", float64(total)/gib)
+	return bold(gbNumber(used)) + " / " + gbText(total)
 }
 
 // gbText writes an amount in GB with one decimal, or a shorter unit below 1 GB.
 func gbText(n uint64) string {
-	const gib = 1 << 30
 	if n < gib {
 		return widgets.HumanBytes(n)
 	}
-	return fmt.Sprintf("%.1f GB", float64(n)/gib)
+	return gbNumber(n) + " GB"
 }
 
 // boldNumber makes the leading number of "3.70 GHz" bold.
@@ -493,8 +598,7 @@ func boldNumber(s string) string {
 // stat is a labeled reading in a stat row: a dim label over its value.
 type stat struct{ label, value string }
 
-// statBlock lays out up to cols readings in equal columns, labels above
-// values.
+// statBlock lays out as many readings as fit, with labels above values.
 func (m *Model) statBlock(prio int, stats []stat, w int) block {
 	if len(stats) == 0 {
 		return block{}
@@ -503,16 +607,29 @@ func (m *Model) statBlock(prio int, stats []stat, w int) block {
 	for cols > 1 && w/cols < 14 {
 		cols--
 	}
-	stats = stats[:cols]
-	colW := w / cols
+	return m.statColumns(prio, stats[:cols], gridWidths(w, cols, 0), 0)
+}
+
+// statColumns fits readings to a column grid, preserving any empty slots.
+func (m *Model) statColumns(prio int, stats []stat, widths []int, gap int) block {
+	spacer := strings.Repeat(" ", gap)
 	var labels, values strings.Builder
-	for i, s := range stats {
-		cw := colW
-		if i == cols-1 {
-			cw = w - colW*(cols-1)
+	hasStats := false
+	for i, cw := range widths {
+		var s stat
+		if i < len(stats) {
+			s = stats[i]
 		}
+		if i > 0 {
+			labels.WriteString(spacer)
+			values.WriteString(spacer)
+		}
+		hasStats = hasStats || s.label != "" || s.value != ""
 		labels.WriteString(fit(colored(m.th.Dim, ellipsis(s.label, cw-1)), cw))
 		values.WriteString(fit(s.value, cw))
+	}
+	if !hasStats {
+		return block{}
 	}
 	return lineBlock(prio, labels.String(), values.String())
 }
@@ -530,27 +647,6 @@ func (m *Model) historyBlock(values []float64, grad []color.Color, w, panelH int
 		label := splitLine(colored(m.th.Dim, "history"), colored(m.th.Dim, focusTimeAxis(span)), w)
 		graph := strings.Split(widgets.BlockGraph(values, w, rows-1, 100, grad), "\n")
 		return append([]string{label}, graph...)
-	}}
-}
-
-// gpuHistoryBlock is historyBlock for the GPU panel: once it is tall enough it
-// splits into a utilization graph and a VRAM graph below it.
-func (m *Model) gpuHistoryBlock(util, vram []float64, hasVRAM bool, w, panelH int) block {
-	want := clamp(panelH/4, 6, 14)
-	return block{min: 2, soft: want, want: want, prio: 2, grow: growHistory, fill: true, render: func(rows int) []string {
-		span := m.hist.span(w, m.interval)
-		label := splitLine(colored(m.th.Dim, "history"), colored(m.th.Dim, focusTimeAxis(span)), w)
-		if rows < 10 || !hasVRAM {
-			graph := strings.Split(widgets.BlockGraph(util, w, rows-1, 100, m.th.GPU), "\n")
-			return append([]string{label}, graph...)
-		}
-		uRows := max(2, rows*3/5)
-		vRows := rows - uRows
-		lines := []string{label}
-		lines = append(lines, strings.Split(widgets.BlockGraph(util, w, uRows-1, 100, m.th.GPU), "\n")...)
-		lines = append(lines, splitLine(colored(m.th.Dim, "vram history"), "", w))
-		lines = append(lines, strings.Split(widgets.BlockGraph(vram, w, vRows-1, 100, m.th.VRAM), "\n")...)
-		return lines
 	}}
 }
 
@@ -755,8 +851,17 @@ func (m *Model) focusMem(w, h int) []string {
 	if mem.SwapTotal > 0 {
 		stats = append(stats, stat{"pagefile", gbPair(mem.SwapUsed, mem.SwapTotal)})
 	}
+	used := capacityGauge("used", mem.Used, mem.Total, mem.UsedPct, m.th.Mem)
+	var headline block
+	// The gauge needs its own five rows plus the two of the stat row below it,
+	// so available memory and the pagefile never give way to it.
+	if w >= widgets.DigitsWidth("88.8")+width(" / 63.9 GB") && w >= widgets.DigitsWidth(used.value)+width(used.unit) && h >= gaugeRows+2 {
+		headline = lineBlock(0, m.gaugeLines(used, w, gaugeRows)...)
+	} else {
+		headline = lineBlock(0, colored(used.accent, gbPair(mem.Used, mem.Total)), widgets.LineMeter(w, mem.UsedPct, m.th.Mem, m.th))
+	}
 	blocks := []block{
-		lineBlock(0, colored(widgets.Gradient(m.th.Mem, 1), gbPair(mem.Used, mem.Total)), widgets.LineMeter(w, mem.UsedPct, m.th.Mem, m.th)),
+		headline,
 		m.statBlock(1, stats, w),
 		{min: 1, want: elastic, prio: 2, render: func(rows int) []string {
 			return strings.Split(widgets.BlockGraph(ringValues(m.hist.mem), w, rows, 100, m.th.Mem), "\n")

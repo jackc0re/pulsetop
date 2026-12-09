@@ -11,7 +11,15 @@ func TestDigits(t *testing.T) {
 	if got != want {
 		t.Errorf("Digits(14) =\n%s\nwant\n%s", got, want)
 	}
-	for _, s := range []string{"0", "7", "100", "8.5", " 3"} {
+	for glyph, want := range map[string]string{
+		"°": "┏┓\n┗┛\n  ",
+		"-": "    \n╺━━╸\n    ",
+	} {
+		if got := Digits(glyph, nil); got != want {
+			t.Errorf("Digits(%q) = %q, want %q", glyph, got, want)
+		}
+	}
+	for _, s := range []string{"0", "7", "100", "8.5", " 3", "61°", "--°"} {
 		rows := strings.Split(Digits(s, nil), "\n")
 		if len(rows) != DigitRows {
 			t.Fatalf("Digits(%q) has %d rows", s, len(rows))
