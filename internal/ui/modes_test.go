@@ -213,16 +213,16 @@ func TestHistoryStatsAndFocusAxis(t *testing.T) {
 		}
 	}
 	m := NewWithOptions(&fakeSource{snap: testSnapshot(), interval: 250 * time.Millisecond}, Options{Version: "0.1.0"})
-	m.SetSize(160, 50) // 138 graph cells or 276 samples
+	m.SetSize(160, 50) // 76 graph cells per panel, two samples each
 	m.hist.cpu.Push(73.0)
 	m.hist.cpu.Push(17.0)
-	for _, text := range []string{"pulsetop v0.1.0", "peak 73%", "-19s ····· now", "chrome.exe", "14.2%"} {
+	for _, text := range []string{"pulsetop v0.1.0", "peak 73%", "-38s ····· now", "scale 100%", "chrome.exe", "14.2%"} {
 		if !strings.Contains(plain(m.View().Content), text) {
 			t.Errorf("focus frame is missing %q", text)
 		}
 	}
 	pressKey(m, "-")
-	if !strings.Contains(plain(m.View().Content), "-38s ····· now") {
+	if !strings.Contains(plain(m.View().Content), "-76s ····· now") {
 		t.Error("changing the interval did not update the focus time axis")
 	}
 	pressKey(m, "m")
