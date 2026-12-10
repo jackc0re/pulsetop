@@ -544,3 +544,22 @@ func TestBoxBottomBorderColored(t *testing.T) {
 		t.Fatalf("bottom border starts without a color: %q", last)
 	}
 }
+
+func TestAreaGraphGuides(t *testing.T) {
+	// One row, four dots: a guide at half scale is the second dot from the
+	// bottom, drawn in the left column of every other empty cell.
+	got := AreaGraph(nil, 4, 1, 100, nil, GraphStyle{Guides: []float64{0.5}})
+	if want := "⠄⠀⠄⠀"; got != want {
+		t.Errorf("guide row = %q, want %q", got, want)
+	}
+	// A covered cell keeps the graph; the guide shows only in empty cells.
+	got = AreaGraph([]float64{100, 100}, 2, 1, 100, nil, GraphStyle{Guides: []float64{0.5}})
+	if want := "⠄⣿"; got != want { // newest samples sit on the right
+		t.Errorf("covered guide row = %q, want %q", got, want)
+	}
+	// Without guides AreaGraph matches Graph.
+	vals := []float64{10, 40, 80, 20}
+	if AreaGraph(vals, 3, 2, 100, nil, GraphStyle{Inverted: true}) != GraphInverted(vals, 3, 2, 100, nil) {
+		t.Error("AreaGraph without guides differs from GraphInverted")
+	}
+}

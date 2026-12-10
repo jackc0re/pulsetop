@@ -262,3 +262,21 @@ func TestHistoryCapacityFollowsGPUPresence(t *testing.T) {
 		t.Errorf("capacity did not follow the gpu panel: %d both times", without)
 	}
 }
+
+func TestPercentScale(t *testing.T) {
+	for _, c := range []struct {
+		vals []float64
+		want float64
+	}{
+		{nil, 10},
+		{[]float64{2, 5, math.NaN()}, 10},
+		{[]float64{9}, 25},
+		{[]float64{30}, 50},
+		{[]float64{60}, 100},
+		{[]float64{100, math.Inf(1)}, 100},
+	} {
+		if got := percentScale(c.vals); got != c.want {
+			t.Errorf("percentScale(%v) = %v, want %v", c.vals, got, c.want)
+		}
+	}
+}

@@ -40,17 +40,35 @@ var (
 // the last one (a one-row graph uses the start color). An empty or nil grad
 // draws the graph without color, and empty cells are U+2800 with no color.
 func Graph(values []float64, width, height int, maxValue float64, grad []color.Color) string {
-	return graph(values, width, height, maxValue, grad, false)
+	return graph(values, width, height, maxValue, grad, GraphStyle{})
+}
+
+// GraphStyle holds the optional parts of an area graph.
+type GraphStyle struct {
+	// Inverted grows the graph downwards from the top, as GraphInverted does.
+	Inverted bool
+	// Guides are levels, as fractions of the full scale (0..1], at which a
+	// dotted reference line is drawn behind the graph: one dot every other
+	// cell, only where the graph does not cover that row.
+	Guides []float64
+	// GuideColor colors the guide dots; nil draws them without color.
+	GuideColor color.Color
+}
+
+// AreaGraph is Graph with the options of style.
+func AreaGraph(values []float64, width, height int, maxValue float64, grad []color.Color, style GraphStyle) string {
+	return graph(values, width, height, maxValue, grad, style)
 }
 
 // GraphInverted is Graph growing downwards from the top instead, for a second
 // series stacked under the first (download above, upload below in btop style).
 // The gradient follows the fill direction, so the top row gets the first stop.
 func GraphInverted(values []float64, width, height int, maxValue float64, grad []color.Color) string {
-	return graph(values, width, height, maxValue, grad, true)
+	return graph(values, width, height, maxValue, grad, GraphStyle{Inverted: true})
 }
 
-func graph(values []float64, width, height int, maxValue float64, grad []color.Color, inverted bool) string {
+func graph(values []float64, width, height int, maxValue float64, grad []color.Color, style GraphStyle) string {
+	inverted := style.Inverted
 	if width <= 0 || height <= 0 {
 		return ""
 	}
@@ -100,6 +118,30 @@ func graph(values []float64, width, height int, maxValue float64, grad []color.C
 	if inverted {
 		bits = &dotsFromTop
 	}
+
+	// guideBits[r] is the dot a guide puts in the left column of a cell on
+	// row r (counted from the top), zero when no guide crosses that row.
+	var guideBits []byte
+	for _, g := range style.Guides {
+		if math.IsNaN(g) || g <= 0 {
+			continue
+		}
+		level := min(max(int(math.Round(min(g, 1)*float64(totalDots))), 1), totalDots)
+		cellRow, k := (level-1)/4, (level-1)%4
+		r := cellRow
+		if !inverted {
+			r = height - 1 - cellRow
+		}
+		if guideBits == nil {
+			guideBits = make([]byte, height)
+		}
+		guideBits[r] = bits[0][k+1] ^ bits[0][k]
+	}
+	var guideColor rgb
+	guideColored := style.GuideColor != nil
+	if guideColored {
+		guideColor = rgbOf(style.GuideColor)
+	}
 	var sb strings.Builder
 	sb.Grow((width*3 + 12) * height)
 	// Braille glyphs are three UTF-8 bytes: E2 A0 80 for U+2800 plus the dot
@@ -117,6 +159,10 @@ func graph(values []float64, width, height int, maxValue float64, grad []color.C
 			cellRow = height - 1 - r
 		}
 		off := cellRow * 4
+		if guideBits != nil && guideBits[r] != 0 {
+			writeGuidedRow(&st, heights, bits, off, width, guideBits[r], colored, rowColor[r], guideColored, guideColor)
+			continue
+		}
 		blank := true
 		for c := 0; c < width; c++ {
 			d0 := min(max(heights[2*c]-off, 0), 4)
@@ -138,6 +184,36 @@ func graph(values []float64, width, height int, maxValue float64, grad []color.C
 		}
 	}
 	return sb.String()
+}
+
+// writeGuidedRow writes one row of a graph that a guide crosses, cell by cell:
+// graph cells in the row color, empty cells on every other column carry the
+// guide dot in the guide color.
+func writeGuidedRow(st *sgr, heights []int, bits *[2][5]byte, off, width int, guide byte, colored bool, rowColor rgb, guideColored bool, guideColor rgb) {
+	var cell [3]byte
+	for c := 0; c < width; c++ {
+		d0 := min(max(heights[2*c]-off, 0), 4)
+		d1 := min(max(heights[2*c+1]-off, 0), 4)
+		m := bits[0][d0] | bits[1][d1]
+		switch {
+		case m != 0:
+			if colored {
+				st.setRGB(rowColor)
+			} else {
+				st.reset()
+			}
+		case c%2 == 0:
+			m = guide
+			if guideColored {
+				st.setRGB(guideColor)
+			} else {
+				st.reset()
+			}
+		}
+		cell[0], cell[1], cell[2] = 0xE2, 0xA0|m>>6, 0x80|m&0x3F
+		st.sb.Write(cell[:])
+	}
+	st.reset()
 }
 
 // scaleMax resolves the value a full column represents. An explicit positive

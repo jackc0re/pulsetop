@@ -637,17 +637,46 @@ func (m *Model) statColumns(prio int, stats []stat, widths []int, gap int) block
 // clamp bounds v to lo..hi.
 func clamp(v, lo, hi int) int { return min(max(v, lo), hi) }
 
-// historyBlock is a labeled block graph. Its want is capped at a quarter of
-// the panel (at least six rows, never more than fourteen), and it is the fill
-// block: whatever rows the process table cannot use come back to it.
+// historyBlock is a labeled braille area graph. Its want is capped at a
+// quarter of the panel (at least six rows, never more than fourteen), and it
+// is the fill block: whatever rows the process table cannot use come back to
+// it. The scale follows the visible peak (see percentScale), so a quiet device
+// still draws a readable curve; dotted guides mark half and full scale, and
+// the header names the full-scale value.
 func (m *Model) historyBlock(values []float64, grad []color.Color, w, panelH int) block {
 	want := clamp(panelH/4, 6, 14)
 	return block{min: 2, soft: want, want: want, prio: 2, grow: growHistory, fill: true, render: func(rows int) []string {
-		span := m.hist.span(w, m.interval)
-		label := splitLine(colored(m.th.Dim, "history"), colored(m.th.Dim, focusTimeAxis(span)), w)
-		graph := strings.Split(widgets.BlockGraph(values, w, rows-1, 100, grad), "\n")
+		span := m.hist.span(2*w, m.interval)
+		window := graphWindow(values, w)
+		scale := percentScale(window)
+		left := colored(m.th.Dim, "history") + colored(m.th.Dim, separator+"scale ") + percent(scale)
+		label := splitLine(left, colored(m.th.Dim, focusTimeAxis(span)), w)
+		graph := strings.Split(widgets.AreaGraph(window, w, rows-1, scale, grad, widgets.GraphStyle{
+			Guides:     []float64{0.5, 1},
+			GuideColor: m.th.Dim,
+		}), "\n")
 		return append([]string{label}, graph...)
 	}}
+}
+
+// percentScales are the full-scale values a percentage history may use.
+var percentScales = [...]float64{10, 25, 50, 100}
+
+// percentScale is the smallest of percentScales that leaves the visible peak
+// some headroom, so the curve fills the graph without touching its top.
+func percentScale(values []float64) float64 {
+	peak := 0.0
+	for _, v := range values {
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			peak = max(peak, v)
+		}
+	}
+	for _, s := range percentScales {
+		if peak*1.15 <= s {
+			return s
+		}
+	}
+	return 100
 }
 
 // compactCoreCell is the width of one number cell in the compact core grid.
@@ -864,7 +893,7 @@ func (m *Model) focusMem(w, h int) []string {
 		headline,
 		m.statBlock(1, stats, w),
 		{min: 1, want: elastic, prio: 2, render: func(rows int) []string {
-			return strings.Split(widgets.BlockGraph(ringValues(m.hist.mem), w, rows, 100, m.th.Mem), "\n")
+			return graphLines(ringValues(m.hist.mem), w, rows, 100, m.th.Mem)
 		}},
 	}
 	return stackBlocks(blocks, h)
@@ -890,9 +919,9 @@ func (m *Model) focusNet(w, h int) (string, []string) {
 	blocks := []block{
 		m.statBlock(0, stats, w),
 		{min: 2, want: elastic, prio: 2, render: func(rows int) []string {
+			// Mirrored around the middle: download grows up, upload down.
 			top := (rows + 1) / 2
-			lines := strings.Split(widgets.BlockGraph(down, w, top, 0, m.th.NetDown), "\n")
-			return append(lines, strings.Split(widgets.BlockGraph(up, w, rows-top, 0, m.th.NetUp), "\n")...)
+			return append(graphLines(down, w, top, 0, m.th.NetDown), graphLinesInverted(up, w, rows-top, 0, m.th.NetUp)...)
 		}},
 		lineBlock(1, session),
 	}
