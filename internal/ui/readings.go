@@ -166,6 +166,20 @@ func netRates(n metrics.NetIface) string {
 
 func compactRate(value float64) string { return strings.ReplaceAll(widgets.HumanRate(value), " ", "") }
 
+func (m *Model) cpuProcesses() ([]metrics.ProcCPU, string) {
+	if m.sortCPUByRAM {
+		return m.snap.Procs.RAM, "ram"
+	}
+	return m.snap.Procs.CPU, "cpu"
+}
+
+func (m *Model) gpuProcesses() ([]metrics.ProcGPU, string) {
+	if m.sortGPUByVRAM {
+		return m.snap.Procs.VRAM, "vram"
+	}
+	return m.snap.Procs.GPU, "gpu"
+}
+
 func procCPU(p metrics.ProcCPU) string {
 	return fmt.Sprintf("%s %.1f%%", sanitizeText(p.Name), p.CPUPct)
 }
@@ -174,12 +188,16 @@ func procGPU(p metrics.ProcGPU) string {
 	return sanitizeText(p.Name) + " " + percent(p.UtilPct)
 }
 
-func gpuProcDetails(p metrics.ProcGPU) string {
+func gpuProcDetails(p metrics.ProcGPU, vramFirst bool) string {
 	vram := ""
 	if p.VRAMBytes > 0 {
 		vram = widgets.HumanBytes(p.VRAMBytes) + " vram"
 	}
-	return joinParts(sanitizeText(p.Engine), vram)
+	engine := sanitizeText(p.Engine)
+	if vramFirst {
+		return joinParts(vram, engine)
+	}
+	return joinParts(engine, vram)
 }
 
 func joinParts(parts ...string) string {

@@ -63,6 +63,8 @@ func TestTopGPUProcesses(t *testing.T) {
 		{"pid_1_luid_0x0_0x0_phys_0", 2 << 30},
 		{"pid_1_luid_0x0_0x1_phys_0", 3 << 30},
 		{"pid_3_luid_0x0_0x1_phys_0", 42},
+		{"pid_7_luid_0x0_0x1_phys_0", 6 << 30},
+		{"pid_99_luid_0x0_0x1_phys_0", 8 << 30},
 	}
 	want := []metrics.ProcGPU{
 		{PID: 1, Name: "p1.exe", UtilPct: 100, Engine: "Copy", VRAMBytes: 5 << 30},
@@ -72,11 +74,16 @@ func TestTopGPUProcesses(t *testing.T) {
 		{PID: 5, Name: "p5.exe", UtilPct: 20, Engine: "3D"},
 		{PID: 6, Name: "p6.exe", UtilPct: 10, Engine: "3D"},
 	}
-	if got := topGPUProcesses(processes, engines, memory); !slices.Equal(got, want) {
-		t.Fatalf("top GPU processes = %+v, want %+v", got, want)
+	util, vram := topGPUProcesses(processes, engines, memory)
+	if !slices.Equal(util, want) {
+		t.Fatalf("top GPU processes = %+v, want %+v", util, want)
 	}
-	if got := topGPUProcesses(processes, []gpuEngineSample{eng(7, 0, "3D", 0), eng(99, 0, "3D", 100)}, memory); len(got) != 0 {
-		t.Fatalf("zero and unmatched PIDs must be omitted, got %+v", got)
+	wantVRAM := []metrics.ProcGPU{{PID: 7, Name: "p7.exe", VRAMBytes: 6 << 30}, want[0], want[2]}
+	if !slices.Equal(vram, wantVRAM) {
+		t.Fatalf("top VRAM processes = %+v, want %+v", vram, wantVRAM)
+	}
+	if util, vram := topGPUProcesses(processes, nil, memory); len(util) != 0 || len(vram) != len(wantVRAM) {
+		t.Fatalf("with only dedicated memory samples, got utilization %+v and VRAM %+v", util, vram)
 	}
 }
 
@@ -85,6 +92,42 @@ func fakeProcess(pid uint32, name string, created int64, cpuTime time.Duration) 
 		ProcCPU: metrics.ProcCPU{PID: pid, Name: name, MemBytes: 1234, Threads: 3},
 		created: created,
 		cpuTime: cpuTime,
+	}
+}
+
+func TestProcessMemoryRankingsIncludeProcessesOutsideUtilizationTopList(t *testing.T) {
+	const memoryPID = topProcessCount + 1
+	var processes []processCPU
+	var engines []gpuEngineSample
+	var memory []gpuMemorySample
+	for pid := uint32(1); pid <= memoryPID; pid++ {
+		proc := fakeProcess(pid, fmt.Sprintf("p%d.exe", pid), 1, time.Second)
+		util := 10.0
+		if pid == memoryPID {
+			proc.MemBytes = 4 << 30
+			util = 1
+		}
+		processes = append(processes, proc)
+		device := fmt.Sprintf("pid_%d_luid_0x0_0x1_phys_0", pid)
+		engines = append(engines, gpuEngineSample{device + "_eng_0_engtype_3D", util})
+		memory = append(memory, gpuMemorySample{device, proc.MemBytes})
+	}
+	sampler := processSampler{
+		now: time.Now, cores: func() int { return 4 },
+		cpu: func(context.Context) ([]processCPU, error) { return processes, nil },
+		gpu: func(context.Context) ([]gpuEngineSample, []gpuMemorySample) { return engines, memory },
+	}
+	got, err := sampler.sample(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.CPU) != topProcessCount || len(got.GPU) != topProcessCount ||
+		got.CPU[topProcessCount-1].PID != topProcessCount || got.GPU[topProcessCount-1].PID != topProcessCount {
+		t.Fatalf("unexpected utilization rankings: CPU %+v, GPU %+v", got.CPU, got.GPU)
+	}
+	if len(got.RAM) != topProcessCount || len(got.VRAM) != topProcessCount ||
+		got.RAM[0].PID != memoryPID || got.VRAM[0].PID != memoryPID {
+		t.Fatalf("expected PID %d to lead the memory rankings: RAM %+v, VRAM %+v", memoryPID, got.RAM, got.VRAM)
 	}
 }
 

@@ -793,7 +793,7 @@ type column struct {
 
 // table renders a header and rows; the first column takes the width the
 // others leave, and columns that do not fit are dropped from the right.
-func (m *Model) table(cols []column, rows [][]string, colors []color.Color, w int) []string {
+func (m *Model) table(cols []column, rows [][]string, colors []color.Color, sortBy string, w int) []string {
 	keep := len(cols)
 	rest := func(k int) int {
 		n := w
@@ -825,6 +825,9 @@ func (m *Model) table(cols []column, rows [][]string, colors []color.Color, w in
 	titles := make([]string, len(cols))
 	for i, c := range cols {
 		titles[i] = c.title
+		if c.title == sortBy {
+			titles[i] += "↓"
+		}
 	}
 	out := []string{line(titles, true)}
 	for _, r := range rows {
@@ -834,7 +837,7 @@ func (m *Model) table(cols []column, rows [][]string, colors []color.Color, w in
 }
 
 func (m *Model) cpuProcTable(w int) []string {
-	ps := m.snap.Procs.CPU
+	ps, sortBy := m.cpuProcesses()
 	if len(ps) == 0 {
 		return []string{colored(m.th.Dim, "process …")}
 	}
@@ -850,12 +853,12 @@ func (m *Model) cpuProcTable(w int) []string {
 		}
 		rows = append(rows, []string{sanitizeText(p.Name), fmt.Sprintf("%.1f%%", p.CPUPct), mem, thr, strconv.FormatUint(uint64(p.PID), 10)})
 	}
-	cols := []column{{"process", 0}, {"cpu", 6}, {"mem", 6}, {"thr", 4}, {"pid", 7}}
-	return m.table(cols, rows, []color.Color{nil, m.th.Accent, nil, m.th.Dim, m.th.Dim}, w)
+	cols := []column{{"process", 0}, {"cpu", 6}, {"ram", 6}, {"thr", 4}, {"pid", 7}}
+	return m.table(cols, rows, []color.Color{nil, m.th.Accent, nil, m.th.Dim, m.th.Dim}, sortBy, w)
 }
 
 func (m *Model) gpuProcTable(w int) []string {
-	ps := m.snap.Procs.GPU
+	ps, sortBy := m.gpuProcesses()
 	if len(ps) == 0 {
 		return []string{colored(m.th.Dim, "process …")}
 	}
@@ -868,7 +871,7 @@ func (m *Model) gpuProcTable(w int) []string {
 		rows = append(rows, []string{sanitizeText(p.Name), percent(p.UtilPct), vram, sanitizeText(p.Engine), strconv.FormatUint(uint64(p.PID), 10)})
 	}
 	cols := []column{{"process", 0}, {"gpu", 4}, {"vram", 6}, {"engine", 8}, {"pid", 7}}
-	return m.table(cols, rows, []color.Color{nil, m.th.Accent2, widgets.Gradient(m.th.VRAM, 1), m.th.Dim, m.th.Dim}, w)
+	return m.table(cols, rows, []color.Color{nil, m.th.Accent2, widgets.Gradient(m.th.VRAM, 1), m.th.Dim, m.th.Dim}, sortBy, w)
 }
 
 func (m *Model) focusMem(w, h int) []string {

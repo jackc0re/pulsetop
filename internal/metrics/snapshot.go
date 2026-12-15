@@ -105,14 +105,16 @@ type DiskIO struct {
 	WriteBps float64
 }
 
-// Procs lists the busiest processes. Both lists are sorted busiest first and
-// hold at most a handful of entries; either may be empty (e.g. the GPU source
-// is unavailable). Sampled is when the lists were last computed.
+// Procs holds the top processes by each metric, sorted in descending order.
+// A list can be empty when its metric is unavailable or has no matching
+// processes. Sampled is when the lists were last computed.
 type Procs struct {
 	Sampled time.Time
-	Total   int       // number of running processes
-	CPU     []ProcCPU // by CPUPct, descending
-	GPU     []ProcGPU // by UtilPct, descending
+	Total   int // number of running processes
+	CPU     []ProcCPU
+	RAM     []ProcCPU
+	GPU     []ProcGPU
+	VRAM    []ProcGPU
 }
 
 // ProcCPU is one process's processor load. CPUPct is a share of the whole
@@ -125,7 +127,7 @@ type ProcCPU struct {
 	Threads  int
 }
 
-// ProcGPU is one process's GPU load, summed over its engines of one kind.
+// ProcGPU is one process's GPU load and dedicated memory usage.
 type ProcGPU struct {
 	PID       uint32
 	Name      string

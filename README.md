@@ -33,7 +33,7 @@ start `pulsetop`. No installer and no admin rights needed. To check the download
 with `SHA256SUMS.txt` from the same release:
 
 ```powershell
-Get-FileHash .\pulsetop_0.7.0_windows_amd64.exe -Algorithm SHA256
+Get-FileHash .\pulsetop_0.8.0_windows_amd64.exe -Algorithm SHA256
 ```
 
 To update, download the newer `.exe` and replace the old one (quit pulsetop first). Your settings in
@@ -73,7 +73,11 @@ The `terminal` theme uses your terminal's 16 ANSI colors and keeps its default f
 | `+` / `-` | refresh faster / slower (250ms, 500ms, 1s, 2s, 5s) |
 | `1` … `5` | toggle the cpu, gpu, mem, net, disks panels in dashboard |
 | `←` / `→`, `n` | cycle the graphed network adapter |
+| `c` | switch CPU process sorting between CPU usage and RAM |
+| `g` | switch GPU process sorting between GPU utilization and VRAM |
 | `h`, `?` | help |
+
+Process sort keys work in both layouts. Each list starts sorted by utilization, highest first.
 
 Layout, theme and refresh changes made with the keys are saved on exit to
 `%APPDATA%\pulsetop\config.toml` on Windows, or `pulsetop/config.toml` under the

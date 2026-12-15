@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/jackc0re/pulsetop/internal/metrics"
 	"github.com/jackc0re/pulsetop/internal/ui/widgets"
 )
 
@@ -38,6 +39,36 @@ func newModelForKeys() (*Model, *fakeSource) {
 	m := New(src)
 	m.SetSize(120, 40)
 	return m, src
+}
+
+func TestProcessSortKeysInBothLayouts(t *testing.T) {
+	snap := testSnapshot()
+	snap.Procs.CPU = []metrics.ProcCPU{{Name: "cpu-busy", CPUPct: 85}}
+	snap.Procs.RAM = []metrics.ProcCPU{{Name: "ram-heavy", MemBytes: 4 << 30}}
+	snap.Procs.GPU = []metrics.ProcGPU{{Name: "gpu-busy", UtilPct: 90}}
+	snap.Procs.VRAM = []metrics.ProcGPU{{Name: "vram-heavy", VRAMBytes: 6 << 30}}
+	m := newTestModel(snap, 160, 48)
+	for _, step := range []struct {
+		key  string
+		want []string
+	}{
+		{"", []string{"cpu↓", "cpu-busy", "gpu↓", "gpu-busy"}},
+		{"c", []string{"ram↓", "ram-heavy", "gpu↓", "gpu-busy"}},
+		{"g", []string{"ram↓", "ram-heavy", "vram↓", "vram-heavy"}},
+		{"m", []string{"top ram ram-heavy", "top vram vram-heavy"}},
+		{"c", []string{"top cpu cpu-busy", "top vram vram-heavy"}},
+		{"g", []string{"top cpu cpu-busy", "top gpu gpu-busy"}},
+	} {
+		if step.key != "" {
+			pressKey(m, step.key)
+		}
+		frame := plain(m.View().Content)
+		for _, want := range step.want {
+			if !strings.Contains(frame, want) {
+				t.Errorf("after key %q, frame is missing %q", step.key, want)
+			}
+		}
+	}
 }
 
 func TestThemeKeyCyclesAndWraps(t *testing.T) {

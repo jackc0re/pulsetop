@@ -111,7 +111,9 @@ func (c *processCollector) Collect(ctx context.Context, s *metrics.Snapshot) err
 	}
 	s.Procs = c.cached.procs
 	s.Procs.CPU = slices.Clone(s.Procs.CPU)
+	s.Procs.RAM = slices.Clone(s.Procs.RAM)
 	s.Procs.GPU = slices.Clone(s.Procs.GPU)
+	s.Procs.VRAM = slices.Clone(s.Procs.VRAM)
 	return nil
 }
 
@@ -142,36 +144,43 @@ func (s *processSampler) sample(ctx context.Context) (metrics.Procs, error) {
 	capacity := at.Sub(s.previousAt).Seconds() * float64(s.cores())
 	current := make(map[uint32]processCPU, len(processes))
 	cpu := make([]metrics.ProcCPU, 0, len(processes))
+	ram := make([]metrics.ProcCPU, 0, len(processes))
 	for _, proc := range processes {
 		if proc.PID == 0 {
 			continue
 		}
 		current[proc.PID] = proc
-		if proc.cpuTime < 0 {
-			continue
+		if proc.cpuTime >= 0 {
+			prev, ok := s.previous[proc.PID]
+			if capacity > 0 && ok && prev.created == proc.created && prev.Name == proc.Name &&
+				prev.cpuTime >= 0 && proc.cpuTime >= prev.cpuTime {
+				proc.CPUPct = clampPct((proc.cpuTime - prev.cpuTime).Seconds() / capacity * 100)
+			}
+			cpu = append(cpu, proc.ProcCPU)
 		}
-		prev, ok := s.previous[proc.PID]
-		if capacity > 0 && ok && prev.created == proc.created && prev.Name == proc.Name &&
-			prev.cpuTime >= 0 && proc.cpuTime >= prev.cpuTime {
-			proc.CPUPct = clampPct((proc.cpuTime - prev.cpuTime).Seconds() / capacity * 100)
+		if proc.MemBytes > 0 {
+			ram = append(ram, proc.ProcCPU)
 		}
-		cpu = append(cpu, proc.ProcCPU)
 	}
 	s.previous, s.previousAt = current, at
-	slices.SortFunc(cpu, func(a, b metrics.ProcCPU) int {
+	cpu = rankProcesses(cpu, func(a, b metrics.ProcCPU) int {
 		return cmp.Or(cmp.Compare(b.CPUPct, a.CPUPct), cmp.Compare(a.PID, b.PID))
 	})
+	ram = rankProcesses(ram, func(a, b metrics.ProcCPU) int {
+		return cmp.Or(cmp.Compare(b.MemBytes, a.MemBytes), cmp.Compare(a.PID, b.PID))
+	})
 
-	var gpu []metrics.ProcGPU
+	var gpu, vram []metrics.ProcGPU
 	if s.gpu != nil && ctx.Err() == nil {
 		engines, memory := s.gpu(ctx)
-		gpu = topGPUProcesses(current, engines, memory)
+		gpu, vram = topGPUProcesses(current, engines, memory)
 	}
-	return metrics.Procs{
-		Total: len(current),
-		CPU:   cpu[:min(len(cpu), topProcessCount)],
-		GPU:   gpu,
-	}, ctx.Err()
+	return metrics.Procs{Total: len(current), CPU: cpu, RAM: ram, GPU: gpu, VRAM: vram}, ctx.Err()
+}
+
+func rankProcesses[P any](procs []P, compare func(a, b P) int) []P {
+	slices.SortFunc(procs, compare)
+	return slices.Clone(procs[:min(len(procs), topProcessCount)])
 }
 
 // gpuInstancePID parses the common pid_<number>_luid_... prefix.
@@ -199,40 +208,44 @@ func gpuEngineInstance(instance string) (uint32, string, bool) {
 	return pid, engine, ok && engine != ""
 }
 
-func topGPUProcesses(processes map[uint32]processCPU, engines []gpuEngineSample, memory []gpuMemorySample) []metrics.ProcGPU {
-	byPID := make(map[uint32]map[string]float64)
+func topGPUProcesses(processes map[uint32]processCPU, engines []gpuEngineSample, memory []gpuMemorySample) (util, vram []metrics.ProcGPU) {
+	byPID := make(map[uint32]metrics.ProcGPU)
 	for _, sample := range engines {
 		pid, engine, valid := gpuEngineInstance(sample.instance)
 		if _, present := processes[pid]; !present || !valid || sample.utilPct <= 0 ||
 			math.IsNaN(sample.utilPct) || math.IsInf(sample.utilPct, 0) {
 			continue
 		}
-		if byPID[pid] == nil {
-			byPID[pid] = make(map[string]float64)
+		// Like Task Manager, a process's load is its busiest engine instance.
+		proc := byPID[pid]
+		if sample.utilPct > proc.UtilPct || sample.utilPct == proc.UtilPct && engine < proc.Engine {
+			proc.Engine, proc.UtilPct = engine, sample.utilPct
+			byPID[pid] = proc
 		}
-		// Like Task Manager, a process's load is its busiest single engine
-		// instance, not the sum of several engines of the same type.
-		byPID[pid][engine] = max(byPID[pid][engine], sample.utilPct)
 	}
-	vram := make(map[uint32]uint64, len(byPID))
 	for _, sample := range memory {
-		if pid, valid := gpuInstancePID(sample.instance); valid && byPID[pid] != nil {
-			vram[pid] += sample.bytes
+		pid, valid := gpuInstancePID(sample.instance)
+		if _, present := processes[pid]; present && valid && sample.bytes > 0 {
+			proc := byPID[pid]
+			proc.VRAMBytes += sample.bytes
+			byPID[pid] = proc
 		}
 	}
-	var top []metrics.ProcGPU
-	for pid, engines := range byPID {
-		proc := metrics.ProcGPU{PID: pid, Name: processes[pid].Name, VRAMBytes: vram[pid]}
-		for engine, util := range engines {
-			if util > proc.UtilPct || util == proc.UtilPct && engine < proc.Engine {
-				proc.Engine, proc.UtilPct = engine, util
-			}
-		}
+	for pid, proc := range byPID {
+		proc.PID, proc.Name = pid, processes[pid].Name
 		proc.UtilPct = clampPct(proc.UtilPct)
-		top = append(top, proc)
+		if proc.UtilPct > 0 {
+			util = append(util, proc)
+		}
+		if proc.VRAMBytes > 0 {
+			vram = append(vram, proc)
+		}
 	}
-	slices.SortFunc(top, func(a, b metrics.ProcGPU) int {
+	util = rankProcesses(util, func(a, b metrics.ProcGPU) int {
 		return cmp.Or(cmp.Compare(b.UtilPct, a.UtilPct), cmp.Compare(a.PID, b.PID))
 	})
-	return top[:min(len(top), topProcessCount)]
+	vram = rankProcesses(vram, func(a, b metrics.ProcGPU) int {
+		return cmp.Or(cmp.Compare(b.VRAMBytes, a.VRAMBytes), cmp.Compare(a.PID, b.PID))
+	})
+	return util, vram
 }

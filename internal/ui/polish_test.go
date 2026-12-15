@@ -240,7 +240,7 @@ func TestDashboardDisksShowIO(t *testing.T) {
 func TestHelpKeysAlign(t *testing.T) {
 	m, _ := newModelForKeys()
 	helpLines := m.helpLines()
-	descriptions := []string{"quit", "refresh faster", "toggle cpu", "cycle the graphed", "theme dusk", "switch layout", "close this help"}
+	descriptions := []string{"quit", "refresh faster", "toggle cpu", "cycle the graphed", "theme dusk", "switch layout", "sort CPU", "sort GPU", "close this help"}
 	column := -1
 	for i, line := range helpLines {
 		at := strings.Index(line, descriptions[i])

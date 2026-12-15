@@ -65,11 +65,11 @@ func (q *gpuProcessQuery) open() bool {
 	}
 	q.query = query
 	q.engine = addGPUCounter(query, gpuEnginePath)
-	if q.engine == 0 {
+	q.memory = addGPUCounter(query, gpuMemoryPath)
+	if q.engine == 0 && q.memory == 0 {
 		_ = q.close()
 		return false
 	}
-	q.memory = addGPUCounter(query, gpuMemoryPath)
 	return true
 }
 
@@ -102,19 +102,19 @@ func (q *gpuProcessQuery) sample(ctx context.Context) ([]gpuEngineSample, []gpuM
 		q.warmed = false
 		return nil, nil
 	}
-	if !q.warmed {
-		q.warmed = true
-		return nil, nil // utilization needs two successful collections
-	}
 
 	var engines []gpuEngineSample
-	for _, item := range q.formatted(ctx, q.engine, pdhFmtDouble|pdhFmtNoCap100) {
-		if item.status == pdhValidData || item.status == pdhNewData {
-			engines = append(engines, gpuEngineSample{windows.UTF16PtrToString(item.name), math.Float64frombits(item.value)})
+	// Utilization needs two successful collections. Dedicated usage is a gauge.
+	if q.warmed && q.engine != 0 {
+		for _, item := range q.formatted(ctx, q.engine, pdhFmtDouble|pdhFmtNoCap100) {
+			if item.status == pdhValidData || item.status == pdhNewData {
+				engines = append(engines, gpuEngineSample{windows.UTF16PtrToString(item.name), math.Float64frombits(item.value)})
+			}
 		}
 	}
+	q.warmed = true
 	var memory []gpuMemorySample
-	if len(engines) > 0 && q.memory != 0 {
+	if q.memory != 0 {
 		for _, item := range q.formatted(ctx, q.memory, pdhFmtLarge|pdhFmtNoScale) {
 			if (item.status == pdhValidData || item.status == pdhNewData) && int64(item.value) >= 0 {
 				memory = append(memory, gpuMemorySample{windows.UTF16PtrToString(item.name), item.value})

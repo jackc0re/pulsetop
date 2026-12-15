@@ -31,14 +31,17 @@ func sampleProcessCPU(ctx context.Context) ([]processCPU, error) {
 		}
 		proc := processCPU{ProcCPU: metrics.ProcCPU{PID: uint32(p.Pid)}, cpuTime: -1}
 		name, nameErr := p.NameWithContext(ctx)
-		created, createErr := p.CreateTimeWithContext(ctx)
-		times, timesErr := p.TimesWithContext(ctx)
-		if nameErr == nil && createErr == nil && timesErr == nil {
-			proc.Name, proc.created = name, created
-			proc.cpuTime = time.Duration((times.User + times.System) * float64(time.Second))
+		if nameErr == nil {
+			proc.Name = name
 			if mem, err := p.MemoryInfoWithContext(ctx); err == nil {
 				proc.MemBytes = mem.RSS
 			}
+		}
+		created, createErr := p.CreateTimeWithContext(ctx)
+		times, timesErr := p.TimesWithContext(ctx)
+		if nameErr == nil && createErr == nil && timesErr == nil {
+			proc.created = created
+			proc.cpuTime = time.Duration((times.User + times.System) * float64(time.Second))
 			if threads, err := p.NumThreadsWithContext(ctx); err == nil {
 				proc.Threads = int(threads)
 			}

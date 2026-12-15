@@ -198,7 +198,7 @@ func (m *Model) coreTiles(values []float64, cols, rows int) []string {
 }
 
 func (m *Model) cpuProcRows(w, room int) []string {
-	ps := m.snap.Procs.CPU
+	ps, sortBy := m.cpuProcesses()
 	if len(ps) == 0 && room > 0 {
 		return []string{colored(m.th.Dim, "top …")}
 	}
@@ -206,7 +206,7 @@ func (m *Model) cpuProcRows(w, room int) []string {
 	for i, p := range ps[:min(len(ps), room, 3)] {
 		label := procCPU(p)
 		if i == 0 {
-			label = "top " + label
+			label = "top " + sortBy + " " + label
 		} else {
 			label = "    " + label
 		}
@@ -304,7 +304,7 @@ func (m *Model) gpuSparks(h gpuHistory, w int, powerLimit float64, power, temp b
 }
 
 func (m *Model) gpuProcRows(w, room int) []string {
-	ps := m.snap.Procs.GPU
+	ps, sortBy := m.gpuProcesses()
 	if len(ps) == 0 && room > 0 {
 		return []string{colored(m.th.Dim, "top …")}
 	}
@@ -312,11 +312,11 @@ func (m *Model) gpuProcRows(w, room int) []string {
 	for i, p := range ps[:min(len(ps), room, 3)] {
 		label := procGPU(p)
 		if i == 0 {
-			label = "top " + label
+			label = "top " + sortBy + " " + label
 		} else {
 			label = "    " + label
 		}
-		rows = append(rows, splitLine(label, truncate(gpuProcDetails(p), w/2), w))
+		rows = append(rows, splitLine(label, truncate(gpuProcDetails(p, m.sortGPUByVRAM), w/2), w))
 	}
 	return rows
 }

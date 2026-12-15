@@ -80,6 +80,8 @@ type Model struct {
 	visible       Panels
 	help          bool
 	adapter       string // graphed adapter name; "" means the busiest one
+	sortCPUByRAM  bool
+	sortGPUByVRAM bool
 
 	snap metrics.Snapshot
 	hist history
@@ -311,6 +313,12 @@ func (m *Model) press(msg tea.KeyPressMsg) (cmd, restart tea.Cmd) {
 	case "h", "?":
 		m.help = !m.help
 		m.invalidate()
+	case "c":
+		m.sortCPUByRAM = !m.sortCPUByRAM
+		m.invalidate()
+	case "g":
+		m.sortGPUByVRAM = !m.sortGPUByVRAM
+		m.invalidate()
 	case "left", "up":
 		m.cycleIface(-1)
 	case "right", "down", "n":
@@ -427,6 +435,8 @@ func (m *Model) helpLines() []string {
 		"left, right, n   cycle the graphed network adapter",
 		"t                theme " + m.th.Name,
 		"m                switch layout (" + string(m.mode) + ")",
+		"c                sort CPU processes by CPU / RAM",
+		"g                sort GPU processes by utilization / VRAM",
 		"h, ?             close this help",
 	}
 }
